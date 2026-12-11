@@ -12,10 +12,25 @@ from build import check_elf
 from check_models import MANIFEST, check
 from device_replay import run_replay
 from offline_smoke import audit
+from package_preview import inspect_elf
 from score_replay import add_score_flags, check_gates, cmd_score, score_single_file
 
 
 class ToolsTest(unittest.TestCase):
+    def test_runtime_dependency_inventory(self):
+        runtime = Path(__file__)
+        output = ("0x1 (NEEDED) Shared library: [libc++_shared.so]\n"
+                  "0x1 (NEEDED) Shared library: [libc.so]\n")
+        with patch("package_preview.subprocess.check_output", return_value=output):
+            with self.assertRaisesRegex(ValueError, "unaccounted"):
+                inspect_elf("llvm-readelf", runtime, "ohos", set())
+            entry = inspect_elf("llvm-readelf", runtime, "ohos", {"libc++_shared.so"})
+            self.assertEqual(entry["needed"], ["libc++_shared.so", "libc.so"])
+            self.assertEqual(entry["sha256"], hashlib.sha256(runtime.read_bytes()).hexdigest())
+        with patch("package_preview.subprocess.check_output", return_value="no dynamic section"):
+            with self.assertRaisesRegex(ValueError, "Could not read"):
+                inspect_elf("llvm-readelf", runtime, "ohos", set())
+
     def test_offline_trace(self):
         startup = ['123 execve("app", [], []) = 0', '123 openat(AT_FDCWD, "model", O_RDONLY) = 3']
         writes = ['123 openat(AT_FDCWD, "model.opt.tmp", O_WRONLY|O_CREAT, 0644) = 4',
@@ -39,7 +54,7 @@ class ToolsTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ["sample.pcm", "libonnxruntime.so", "interpreter_probe"]:
+            for name in ["sample.pcm", "libonnxruntime.so", "libc++_shared.so", "interpreter_probe"]:
                 (root / name).write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\0")
             for platform in ["android", "ohos"]:
                 args = argparse.Namespace(platform=platform, serial="test", tool=None,
@@ -50,9 +65,25 @@ class ToolsTest(unittest.TestCase):
                         "device_replay.subprocess.run", side_effect=execute) as run:
                     run_replay(args)
                     self.assertTrue((args.reports / "run-2/sample.metrics.json").is_file())
+                    transfers = [str(call.args[0][-1]) for call in run.call_args_list]
+                    self.assertEqual(sum(s.endswith("/libc++_shared.so") for s in transfers),
+                                     int(platform == "ohos"))
+                    self.assertTrue(any("LD_LIBRARY_PATH=/data/local/tmp/oi-replay-" in s for s in transfers))
                     self.assertIn("rm -rf /data/local/tmp/oi-replay-", run.call_args.args[0][-1])
                     with self.assertRaises(FileExistsError):
                         run_replay(args)
+
+    def test_ohos_missing_cpp_runtime_before_transport(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name in ["libonnxruntime.so", "interpreter_probe"]:
+                (root / name).write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\0")
+            args = argparse.Namespace(platform="ohos", serial="test", tool=None, directory=root,
+                                      runtime=root / "libonnxruntime.so", abi="arm64-v8a")
+            with patch("device_replay.subprocess.run") as run:
+                with self.assertRaisesRegex(FileNotFoundError, r"libc\+\+_shared\.so"):
+                    run_replay(args)
+                run.assert_not_called()
 
     def test_empty_speech_fails_gate(self):
         parser = argparse.ArgumentParser()

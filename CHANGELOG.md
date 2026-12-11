@@ -2,6 +2,11 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 3
+
+- Included the shared C++ library required by the HarmonyOS CLI runtime. Check and transfer it before model replay.
+- Added an ELF dependency inventory, checks for discrepancies between packaged SDKs and samples, and additional third-party attribution.
+
 ### Local revision 2
 
 - Verified the upstream CPU model files, the archive members and the ASR snapshot metadata. Added a cache-based provisioning tool with optional downloads.

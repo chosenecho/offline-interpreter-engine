@@ -35,7 +35,7 @@ Interpreter(listener).use { sdk ->
 
 ## HarmonyOS
 
-验证环境使用 DevEco Studio 与 26.0.0 SDK。脚本从锁定的修订号查找或拉取 llama.cpp，按 ABI 校验 ONNX Runtime 1.16.3 动态库并复制 NDK 所带的 C++ 运行库。HAR 的 ArkTS 入口为 [Index.ets](../harmony/sdk/Index.ets)。
+工程目标为 26.0.0，验证所用 DevEco Native SDK 的组件版本为 26.0.1.130。脚本从锁定的修订号查找或拉取 llama.cpp，按 ABI 校验 ONNX Runtime 1.16.3 动态库并复制 SDK 所带的 C++ 运行库。HAR 的 ArkTS 入口为 [Index.ets](../harmony/sdk/Index.ets)。
 
 ~~~powershell
 ./harmony/build_native.ps1
@@ -62,6 +62,8 @@ python tools/device_tests.py ohos out/ohos/arm64-v8a/Release --serial DEVICE_ID
 可用 `--tool` 指定 adb 或 hdc 路径。x86_64 设备需要对应构建和 `--abi x86_64`。推理测试另需模型和相同 ABI 的运行库。设备交付前检查权限拒绝、来电、断连、息屏、恢复和反复启停。不要把模拟器的延迟当作手机性能。
 
 ## 带模型设备回放
+
+鸿蒙的 libonnxruntime.so 依赖同架构的 libc++_shared.so。两者须放在同一目录，脚本在传输前检查并一起发送。Android 使用独立的运行库文件。请使用第三份或更新的本地预览包，旧版鸿蒙 CLI 目录缺少该依赖。
 
 用 [device_replay.py](../tools/device_replay.py) 运行合成语音样本。它先校验本地模型和 ELF 架构，再向指定测试设备的独立临时目录传入权重、运行库、CLI 和音频。输入文件名限 ASCII 字母、数字、下划线和短横线。设备需留出权重、缓存和报告空间。只使用允许传到该设备的样本。正常结束或失败时会尝试清理本次目录，设备断连可能残留文件。本地报告包含原文和译文。
 

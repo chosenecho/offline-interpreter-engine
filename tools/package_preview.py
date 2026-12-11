@@ -4,6 +4,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -20,6 +21,10 @@ AAR = ANDROID / f"{NAME}-{VERSION}.aar"
 APK = ANDROID / "sample-debug.apk"
 HAR = ROOT / "harmony/build/offline-interpreter.har"
 HAP = ROOT / "harmony/sample/entry/build/default/outputs/default/entry-default-unsigned.hap"
+SYSTEM_LIBS = {
+    "android": {"libc.so", "libm.so", "libdl.so", "liblog.so"},
+    "ohos": {"libc.so", "libace_napi.z.so", "libohaudio.so"},
+}
 
 
 def git(*args):
@@ -32,23 +37,54 @@ def verify_lib(data, abi, name):
         raise ValueError(f"Wrong ABI for {name}: expected {abi}")
 
 
-def verify_packages():
+def inspect_elf(tool, path, platform, available):
+    output = subprocess.check_output([tool, "-d", path], text=True)
+    dependencies = sorted(re.findall(r"\(NEEDED\)[^\n]*?\[([^\]]+)\]", output))
+    if not dependencies or output.count("(NEEDED)") != len(dependencies):
+        raise ValueError(f"Could not read shared dependencies of {path.name}")
+    missing = set(dependencies) - SYSTEM_LIBS[platform] - available
+    if missing:
+        raise ValueError(f"{platform}/{path.name} has unaccounted dependencies: {sorted(missing)}")
+    return {"sha256": digest(path), "needed": dependencies}
+
+
+def verify_packages(tool, tmp):
+    records = {}
+
+    def inspect_pair(platform, abi, name, sdk, app, available):
+        verify_lib(sdk, abi, name)
+        if sdk != app:
+            raise ValueError(f"{platform}/{abi}/{name} differs between SDK and sample")
+        path = tmp / name
+        path.write_bytes(sdk)
+        records[f"{platform}/{abi}/{name}"] = inspect_elf(tool, path, platform, available)
+
     with zipfile.ZipFile(AAR) as aar, zipfile.ZipFile(APK) as apk:
         with zipfile.ZipFile(io.BytesIO(aar.read("classes.jar"))) as classes:
             for name in ("Interpreter", "Microphone"):
                 classes.getinfo(f"org/offlineinterpreter/{name}.class")
-        for name in ("liboffline_interpreter_jni.so", "libonnxruntime.so"):
-            verify_lib(aar.read(f"jni/{ABI}/{name}"), ABI, name)
-            verify_lib(apk.read(f"lib/{ABI}/{name}"), ABI, name)
+        libs = {"liboffline_interpreter_jni.so", "libonnxruntime.so"}
+        for package, prefix in ((aar, "jni"), (apk, "lib")):
+            if sorted(n for n in package.namelist() if n.endswith(".so")) != sorted(f"{prefix}/{ABI}/{n}" for n in libs):
+                raise ValueError("Unexpected Android library set")
+        for name in sorted(libs):
+            inspect_pair("android", ABI, name, aar.read(f"jni/{ABI}/{name}"),
+                         apk.read(f"lib/{ABI}/{name}"), libs)
     with tarfile.open(HAR) as har, zipfile.ZipFile(HAP) as hap:
         meta = json.load(har.extractfile("package/oh-package.json5"))
         if (meta["name"], meta["version"]) != (NAME, VERSION):
             raise ValueError("Unexpected HarmonyOS package identity")
         har.getmember("package/Index.ets")
+        libs = {"liboffline_ai_napi.so", "libonnxruntime.so", "libc++_shared.so"}
+        expected = sorted(f"libs/{abi}/{n}" for abi in (ABI, "x86_64") for n in libs)
+        if (sorted(n for n in hap.namelist() if n.endswith(".so")) != expected or
+                sorted(n for n in har.getnames() if n.endswith(".so")) != ["package/" + n for n in expected]):
+            raise ValueError("Unexpected HarmonyOS library set")
         for abi in (ABI, "x86_64"):
-            for name in ("liboffline_ai_napi.so", "libonnxruntime.so", "libc++_shared.so"):
-                verify_lib(har.extractfile(f"package/libs/{abi}/{name}").read(), abi, name)
-                verify_lib(hap.read(f"libs/{abi}/{name}"), abi, name)
+            for name in sorted(libs):
+                inspect_pair("ohos", abi, name, har.extractfile(f"package/libs/{abi}/{name}").read(),
+                             hap.read(f"libs/{abi}/{name}"), libs)
+    return records
 
 
 def digest(path):
@@ -60,7 +96,9 @@ def digest(path):
 
 
 def assemble(args, stage):
-    verify_packages()
+    readelf = args.ohos / "llvm/bin/llvm-readelf.exe"
+    with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
+        sdk = verify_packages(readelf, Path(tmp))
     git("archive", "--format=zip", f"--prefix={NAME}/", "-o", stage / "source.zip", "HEAD")
     (stage / "REVISION").write_text(git("rev-parse", "HEAD") + "\n", encoding="ascii")
     for file in (AAR, HAR, ROOT / "LICENSE"):
@@ -88,7 +126,20 @@ def assemble(args, stage):
     with zipfile.ZipFile(AAR) as aar, tarfile.open(HAR) as har:
         lib = "libonnxruntime.so"
         (stage / "android" / ABI / lib).write_bytes(aar.read(f"jni/{ABI}/{lib}"))
-        (stage / "ohos" / ABI / lib).write_bytes(har.extractfile(f"package/libs/{ABI}/{lib}").read())
+        for name in (lib, "libc++_shared.so"):
+            (stage / "ohos" / ABI / name).write_bytes(har.extractfile(f"package/libs/{ABI}/{name}").read())
+    cli = {}
+    for platform in SYSTEM_LIBS:
+        folder = stage / platform / ABI
+        available = {p.name for p in folder.glob("*.so")}
+        for path in sorted(folder.iterdir()):
+            key = path.relative_to(stage).as_posix()
+            cli[key] = inspect_elf(readelf, path, platform, available)
+            if path.suffix == ".so" and cli[key] != sdk[key]:
+                raise ValueError(f"CLI and SDK runtimes differ: {key}")
+    inventory = {"sdkAndSample": sdk, "cli": cli,
+                 "systemLibraries": {key: sorted(value) for key, value in SYSTEM_LIBS.items()}}
+    (stage / "native-dependencies.json").write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
     (stage / "samples").mkdir()
     for sample in (HAP, APK):
         shutil.copy2(sample, stage / "samples")

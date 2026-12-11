@@ -4,11 +4,27 @@ The [MIT license](LICENSE) covers the original engine code. Keep upstream notice
 
 | Component | Source and use | Notices |
 | --- | --- | --- |
-| llama.cpp and GGML | [Pinned checkout](cmake/llama-revision.txt) from [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), linked for decoding and translation | [MIT](third_party/notices/llama.cpp.txt), [JSON header](third_party/notices/jsonhpp.txt) |
+| llama.cpp and GGML | [Pinned checkout](cmake/llama-revision.txt) from [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp), linked for decoding and translation | [MIT](third_party/notices/llama.cpp.txt), [JSON header](third_party/notices/jsonhpp.txt), [ggllm BPE adaptation](third_party/notices/ggllm.txt), [YaRN](third_party/notices/yarn.txt) |
 | ONNX Runtime | C API header in third_party, dynamic loading via API 16 | [Microsoft license](third_party/notices/onnxruntime.txt) |
 | ONNX Runtime Android | com.microsoft.onnxruntime:onnxruntime-android:1.22.0, CPU shared object extracted after verifying the [AAR hash](android/sdk/build.gradle) | [v1.22.0 third-party notices](third_party/notices/ort-android-1.22.0.txt) |
 | ONNX Runtime HarmonyOS | [csukuangfj/onnxruntime-libs v1.16.3](https://github.com/csukuangfj/onnxruntime-libs/releases/tag/v1.16.3), checked per ABI in [the build script](harmony/build_native.ps1) | [Archive notices](third_party/notices/ort-ohos-1.16.3.txt) |
 | C++ runtime | HarmonyOS SDK libc++_shared.so, Android NDK static libc++. Keep SDK native/NOTICE.txt and NDK NOTICE and NOTICE.toolchain with local binaries | Check against the actual toolchain used for each build |
-| Arm KleidiAI v1.32.0 | Optional optimized HarmonyOS build only. Copyright 2024–2026 Arm Limited and/or its affiliates. See upstream per-file SPDX headers | [Apache-2.0](third_party/notices/kleidiai-Apache-2.0.txt), [upstream BSD template](third_party/notices/kleidiai-BSD-3-Clause.txt) |
+| Android sample runtime | [Kotlin stdlib 2.2.10](https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10.pom) and [JetBrains annotations 13.0](https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.pom) resolved by Gradle for the debug sample. The AAR consumer provides Kotlin | [Apache-2.0](third_party/notices/kotlin-2.2.10-LICENSE.txt), [Kotlin distribution notice](third_party/notices/kotlin-2.2.10-NOTICE.txt) |
+| Arm KleidiAI v1.32.0 | Optional optimized HarmonyOS build only. Copyright 2024–2026 Arm Limited and/or its affiliates, copyright 2026 Fujitsu Limited, copyright 2026 Meta Platforms, Inc. and affiliates. See per-file SPDX headers in the kai directory | [Apache-2.0](third_party/notices/kleidiai-Apache-2.0.txt), [upstream BSD template](third_party/notices/kleidiai-BSD-3-Clause.txt) |
+
+The binary preview carries the NDK and DevEco native notices in third_party/notices and a native-dependencies.json inventory. It records SHA-256 and ELF DT_NEEDED entries for SDK libraries and command-line tools. The packaging check compares native libraries byte-for-byte with the sample applications. Runtime loading via dlopen and static dependencies require separate source review. ONNX Runtime is loaded dynamically by name. On HarmonyOS its shared C++ runtime must accompany it.
 
 The portable packages use the CPU configuration. The Linux CPU test runtime (1.22.1), build tools, Python export dependencies, model weights, tokenizers, dictionaries, and input audio are provisioned separately. See [model provenance](models/README.md) and the [file manifest](models/manifest.json). Do not infer permission to redistribute any model or generated voice from the engine license. The fixture generator depends on locally installed voices and FFmpeg. No audio samples are included.
+
+## Separate model sources
+
+These records describe the upstream labels checked for this build. They do not extend the repository license to downloaded files.
+
+| Model | Source evidence and limits |
+| --- | --- |
+| Qwen3-ASR | [Qwen model card](https://huggingface.co/Qwen/Qwen3-ASR-0.6B) lists Apache-2.0. See the pinned original snapshot in the manifest. The two runtime files are local conversions. |
+| Hy-MT3 | [Tencent model card](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF) lists Apache-2.0. The manifest SHA-256 matches the Q4_K_M file in [revision 0296962](https://huggingface.co/tencent/Hy-MT3-1.8B-GGUF/tree/02969629feae5b30a9c084179517a5de188f8862). |
+| Silero VAD | [Upstream project license](https://github.com/snakers4/silero-vad/blob/master/LICENSE) is MIT. The [ONNX mirror](https://www.modelscope.cn/models/manyeyes/silero-vad-v5-onnx) lists Apache-2.0. Retain both provenance records and verify conversion terms before any redistribution. |
+| CAM++ | The model metadata points to [3D-Speaker on ModelScope](https://www.modelscope.cn/models/iic/speech_campplus_sv_zh_en_16k-common_advanced), labeled Apache-2.0. The exact mirror has no clear license field. The [sherpa-onnx release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/speaker-recongition-models) contains a different export. Keep the pinned hash. |
+| Matcha and Vocos | [Matcha conversion](https://huggingface.co/csukuangfj/matcha-icefall-zh-en) and [sherpa-onnx archives](https://github.com/k2-fsa/sherpa-onnx/releases/tag/tts-models). The [Vocos mirror](https://www.modelscope.cn/models/dengcunqin/matcha_tts_zh_en_20251010) lists Apache-2.0. Confirm voice data, model and dictionary terms separately. |
+| English lexicon | Only lexicon-us-en.txt is used from the [Kokoro conversion](https://huggingface.co/csukuangfj/kokoro-int8-multi-lang-v1_1). The repository includes an Apache-2.0 license file. Independent dictionary attribution remains unconfirmed. |

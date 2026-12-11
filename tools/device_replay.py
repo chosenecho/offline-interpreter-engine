@@ -17,6 +17,12 @@ def run_replay(args):
     probe = args.directory / "interpreter_probe"
     check_elf(probe, args.abi)
     check_elf(args.runtime, args.abi)
+    staging = {"interpreter_probe": probe, "libonnxruntime.so": args.runtime}
+    if not android:
+        # The OHOS ONNX Runtime shared object depends on the SDK's shared libc++.
+        cpp = args.runtime.with_name("libc++_shared.so")
+        check_elf(cpp, args.abi)
+        staging[cpp.name] = cpp
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     problems = check(args.models, manifest["files"], args.tts)
     if problems:
@@ -28,14 +34,12 @@ def run_replay(args):
         if path.stem in inputs:
             raise ValueError(f"Duplicate sample: {path.stem}")
         inputs[path.stem] = path
-    staging = {}
     for item in manifest["files"]:
         if item["required"] or args.tts:
             if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*", item["path"]):
                 raise ValueError("Unexpected manifest path")
             staging["models/" + item["path"]] = args.models / item["path"]
     staging.update({p.name: p for p in inputs.values()})
-    staging.update({"interpreter_probe": probe, "libonnxruntime.so": args.runtime})
     args.reports.mkdir(parents=True, exist_ok=False)
     remote = "/data/local/tmp/oi-replay-" + uuid.uuid4().hex
 
@@ -63,7 +67,7 @@ def run_replay(args):
             for stem, path in inputs.items():
                 print(f"Run {index} / {path.name}", flush=True)
                 name = f"{index}-{stem}.json"
-                shell(f"cd {remote} && LD_LIBRARY_PATH=. ./interpreter_probe --models models "
+                shell(f"cd {remote} && LD_LIBRARY_PATH={remote} ./interpreter_probe --models models "
                       f"--target {args.target} --input {path.name} --output {name}{flags} 2>probe.log")
                 with tempfile.TemporaryDirectory() as tmp:
                     local = Path(tmp) / name

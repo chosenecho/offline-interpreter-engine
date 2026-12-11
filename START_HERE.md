@@ -12,6 +12,7 @@
 | offline-interpreter.har | HarmonyOS ARM64 和 x86_64 SDK。使用示例见 source/harmony/sample |
 | samples/ | Android 调试 APK 与未签名 HarmonyOS HAP，后者安装前需要本地签名 |
 | android/arm64-v8a/、ohos/arm64-v8a/ | 对应平台的回放 CLI、PCM 示例、测试程序及 ONNX Runtime 动态库 |
+| native-dependencies.json | SDK 与命令行程序的动态库依赖和哈希。鸿蒙回放需保留 libonnxruntime.so 同目录的 libc++_shared.so |
 | SHA256SUMS | 包内文件 SHA-256 清单。检查时保留原始换行 |
 | LICENSE、THIRD_PARTY_NOTICES.md、third_party/notices/ | 自研 MIT 许可、第三方清单和工具链声明。清单内源码链接从 source/ 打开 |
 
