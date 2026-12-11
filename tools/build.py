@@ -1,0 +1,60 @@
+"""Build and inspect native tests and the replay CLI. No dependency downloads."""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+TESTS = ("test_native_core", "test_core_logic", "test_property_suite", "test_sdk")
+TARGETS = ("interpreter_probe", "pcm_example", "test_replay_sdk", *TESTS)
+
+
+def check_elf(path, abi):
+    with path.open("rb") as binary:
+        header = binary.read(20)
+    machine = {"arm64-v8a": 183, "x86_64": 62}[abi]
+    if header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != machine:
+        raise RuntimeError(f"Expected little-endian ELF64 {abi}: {path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("platform", choices=["ohos", "android"])
+    parser.add_argument("--llama", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--sdk", type=Path, required=True, help="OpenHarmony native directory or Android NDK")
+    parser.add_argument("--config", choices=["Debug", "Release"], default="Release")
+    parser.add_argument("--jobs", type=int, default=6)
+    parser.add_argument("--abi", choices=["arm64-v8a", "x86_64"], default="arm64-v8a")
+    args = parser.parse_args()
+    sdk = args.sdk.resolve(strict=True)
+    out = args.out.resolve() / args.platform / args.abi / args.config
+    cmake = "cmake"
+    if args.platform == "ohos":
+        tools = sdk / "build-tools/cmake/bin"
+        suffix = ".exe" if os.name == "nt" else ""
+        cmake = str(tools / ("cmake" + suffix))
+        options = [f"-DCMAKE_MAKE_PROGRAM={tools / ('ninja' + suffix)}",
+                   f"-DCMAKE_TOOLCHAIN_FILE={sdk / 'build/cmake/ohos.toolchain.cmake'}",
+                   f"-DOHOS_ARCH={args.abi}", "-DOHOS_STL=c++_static",
+                   "-DCMAKE_C_FLAGS=-D_GNU_SOURCE", "-DCMAKE_CXX_FLAGS=-D_GNU_SOURCE"]
+    else:
+        options = [f"-DCMAKE_TOOLCHAIN_FILE={sdk / 'build/cmake/android.toolchain.cmake'}",
+                   f"-DANDROID_ABI={args.abi}", "-DANDROID_PLATFORM=android-31", "-DANDROID_STL=c++_static"]
+    subprocess.run([cmake, "-G", "Ninja", "-S", ROOT, "-B", out, *options,
+                    f"-DCMAKE_BUILD_TYPE={args.config}", f"-DLLAMA_CPP_DIR={args.llama.resolve()}",
+                    "-DENABLE_LLAMA_CPP=ON", "-DOFFLINE_AI_BUILD_TESTS=ON", "-DOFFLINE_AI_BUILD_CLI=ON"],
+                   check=True)
+    targets = list(TARGETS)
+    if args.platform == "android":
+        targets.append("offline_interpreter_jni")
+    subprocess.run([cmake, "--build", out, "--parallel", str(args.jobs), "--target", *targets], check=True)
+    for target in targets:
+        check_elf(out / ("liboffline_interpreter_jni.so" if target == "offline_interpreter_jni" else target), args.abi)
+    print(json.dumps(dict(platform=args.platform, configuration=args.config, arch=args.abi,
+                          linked=targets, output=str(out))))
+
+
+if __name__ == "__main__":
+    main()

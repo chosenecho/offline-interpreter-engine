@@ -1,0 +1,55 @@
+# offline-interpreter-engine
+
+[中文接入指南](README.zh-CN.md) · [C API](include/offline_interpreter.h) · [Validation](docs/validation.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+An offline speech interpreter for HarmonyOS and Android. A C++17 session handles voice activity detection, streaming recognition, speaker attribution, self-voice suppression, translation and optional speech synthesis. The host can provide PCM or use platform audio. Models are provisioned separately.
+
+**0.1.0-alpha is under development.** The mobile packages are local test builds. Physical-device audio routing, sustained operation and final distribution checks are pending. See the validation report before relying on the results.
+
+## Build a replay client
+
+Use Linux or WSL, CMake 3.20+, Ninja, Git, Python 3.10+ and a C++17 compiler. Run from the engine root. The build checks the pinned, clean llama.cpp checkout. Place build directories outside it.
+
+~~~sh
+pin=$(cat cmake/llama-revision.txt)
+git init out/llama
+git -C out/llama fetch --depth=1 https://github.com/ggml-org/llama.cpp.git "$pin"
+git -C out/llama checkout --detach FETCH_HEAD
+cmake -S . -B out/host -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DLLAMA_CPP_DIR="$PWD/out/llama" -DOFFLINE_AI_BUILD_TESTS=ON -DOFFLINE_AI_BUILD_CLI=ON
+cmake --build out/host --parallel 4
+ctest --test-dir out/host --output-on-failure --timeout 180
+python3 -m unittest discover -s tests -p 'test_*.py'
+~~~
+
+For model-free logic tests, use a separate build directory with `-DENABLE_LLAMA_CPP=OFF -DOFFLINE_AI_BUILD_TESTS=ON` and leave the CLI disabled. This configuration cannot decode or translate speech.
+
+## Run with weights
+
+Prepare the [model files](models/README.md). Make a compatible CPU runtime available as `libonnxruntime.so` on the library search path. The loader requests C API 16. The Linux test used ONNX Runtime 1.22.1. Supply 16 kHz mono PCM16 little-endian audio. Use a fresh output path.
+
+~~~sh
+export LD_LIBRARY_PATH="$PWD/out/runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+python3 tools/check_models.py out/models --tts
+mkdir -p out/reports
+out/host/interpreter_probe --models out/models --input out/fixtures/01_single_speaker_talk.pcm \
+  --target zh --tts --output out/reports/01_single_speaker_talk.metrics.json
+python3 tools/score_replay.py --metrics-dir out/reports --fixtures-dir out/fixtures
+out/host/pcm_example out/models out/fixtures/01_single_speaker_talk.pcm zh
+~~~
+
+On Windows, `python tools/generate_fixtures.py out/fixtures` uses Windows PowerShell, an English SAPI voice and FFmpeg to generate the example inputs and references. The second voice uses a pitch shift. These are repeatability checks, not a representative voiceprint dataset.
+
+The CLI accepts PCM or WAV and paces input by default. Use `--fast` for functional checks only. `--expect-silence` requires zero turns. Without `--output`, metrics go to stdout. Reports contain speech content. The CLI does not play audio. For an actual PCM callback see [examples/pcm.cpp](examples/pcm.cpp).
+
+## Mobile integration
+
+- [Build and package the SDKs](docs/mobile.md) with the NDK or DevEco SDK.
+- [Android example](android/sample) consumes an AAR. [HarmonyOS example](harmony/sample) consumes a HAR. Each exposes microphone, subtitles-only and external PCM modes.
+- [API contract](docs/api.md) covers lifecycle, callbacks, buffering and failure handling.
+
+The app supplies local files, permission prompts, foreground operation and storage policies. Model loading may create optimized graph caches next to the source files. Never transfer optimized caches between devices. Treat transcripts, logs and voiceprints as private.
+
+## Contributing and license
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md). Original engine code is available under [MIT](LICENSE). Third-party files and model weights have their own terms.

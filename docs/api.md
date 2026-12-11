@@ -1,0 +1,30 @@
+# 会话与回调
+
+[公开 C 头文件](../include/offline_interpreter.h)仅依赖标准 C 类型。[示例](../examples/pcm.cpp)演示调用顺序。应用以 `add_subdirectory` 引入引擎并链接 `offline_ai_core`，让 CMake 传递依赖，勿单独复制一个静态库。
+
+## 外部 PCM
+
+1. 调用 `oi_create` 注册事件、音频回调和上下文，句柄创建失败返回空指针。每个句柄使用一个串行控制线程。模型加载、收尾、停止和销毁都可能阻塞。
+2. 调用 `oi_load` 配置模型目录。开启 TTS 需要音频回调。语音模型按需加载，文件检查通过仍需一次真实合成验证。
+3. 如需过滤本人，启动前用 `oi_enroll` 传入 1～30 秒干净的本人语音，推荐 5 秒。声纹保留在会话内存。调用 `oi_start` 指定 zh 或 en 和过滤开关。
+4. 按采集顺序和实际节奏调用 `oi_push`。传入 1～16000 个 16 kHz 单声道浮点采样，范围 [-1,1]，拒绝 NaN。建议每次 320 或 640 点，SDK 内部拼为 640 点。输入缓冲区在函数返回后可复用。时间基准为送入时刻，文件输入需自行控速。
+5. `oi_pause` 切换暂停和恢复，暂停会丢弃尚未拼满一帧的输入。暂停期间拒绝推入音频。
+6. 文件结束调用 `oi_finish`，补足最后一帧并送入 2.4 秒静音触发断句，等待推理和合成。直接调用 `oi_stop` 则取消待处理内容。之后可再次启动。最后调用 `oi_destroy` 释放句柄。
+
+| 回调 | 数据与处理 |
+| --- | --- |
+| `engineStatus` | 各模型就绪状态和后端。模型异步就绪时会多次更新 |
+| `subtitleUpsert` | 以 `card.id` 覆盖同一字幕。原文可先到，译文稍后更新，结合 `isStreamingAsr`、`isTranslating` 和 `sentences` 判断状态 |
+| `subtitles`、`speakers` | 完整快照，按 `speakerId` 关联说话人 |
+| `notice`、`backpressure` | 错误提示或处理积压。缩短回调工作，避免在采集线程中等待界面 |
+| 音频 | 字幕 ID、采样率、单声道有符号 PCM16、采样点数。每句可有多段，按接收顺序播放 |
+
+事件与音频可从不同线程到达，不保证跨线程全局顺序。回调中的指针只在调用期间有效。立即复制到有界队列，避免重入 SDK、阻塞或抛出异常。停止时清空宿主播放队列，异步界面消息用本次会话编号过滤。ArkTS 的线程安全回调排队后可能晚于原生操作返回。
+
+`OI_INVALID_ARGUMENT` 表示参数或音频格式错误，`OI_INVALID_STATE` 表示调用阶段错误。模型加载失败返回 `OI_MODEL_ERROR`，排查路径、校验值和动态库。注册失败返回 `OI_ENROLLMENT_ERROR`，检查人声长度与音量。其他内部失败返回 `OI_INTERNAL_ERROR`。
+
+## 托管模式
+
+Android 使用 `Microphone`，HarmonyOS 使用 HAR 导出的 `Microphone`。宿主负责麦克风授权、前后台策略和生命周期。仅字幕模式禁用 TTS。托管播放检查耳机路由，路由不确定时停止输出。Android 路由丢失后需重新开始会话。上述路由行为仍需真机验证。
+
+外部模式使用 Android `Interpreter` 或 HarmonyOS `PcmInterpreter`。两端示例只统计回调采样数，播放由宿主决定。

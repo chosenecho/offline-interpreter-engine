@@ -2245,11 +2245,11 @@ bool CoreSession::synthesize_clause_into_stream(
             if (!inserted_pause && pushed_any && inter_clause_pause_ms > 0) {
                 inserted_pause = true;
                 const size_t pad = static_cast<size_t>((sr * inter_clause_pause_ms) / 1000);
-                if (pad > 0) { std::vector<int16_t> sil(pad, 0); audio_out_->push_pcm_int16(stream_token, sil.data(), sil.size()); }
+                if (pad > 0) { std::vector<int16_t> sil(pad, 0); audio_out_->push_subtitle_pcm(stream_token, item_id, sil.data(), sil.size()); }
             }
             i16.resize(n);
             for (size_t i = 0; i < n; ++i) i16[i] = static_cast<int16_t>(std::lrintf(std::max(-1.0f, std::min(1.0f, pcm[i])) * 32767.0f));
-            audio_out_->push_pcm_int16(stream_token, i16.data(), n);
+            audio_out_->push_subtitle_pcm(stream_token, item_id, i16.data(), n);
             pushed_any = true;
         }
         return true;
@@ -2373,10 +2373,16 @@ EnrollResult CoreSession::enroll_self_voiceprint(int duration_ms, std::function<
         out.error_message = "录音过短或麦克风不可用，请重试";
         return out;
     }
+    return enroll_voiceprint_pcm(clip.data(), clip.size());
+}
+
+EnrollResult CoreSession::enroll_voiceprint_pcm(const float* clip, size_t samples) {
+    EnrollResult out;
+    if (!clip || samples < 16000) { out.error_message = "录音过短"; return out; }
     double sq = 0.0;
-    for (float v : clip) sq += static_cast<double>(v) * v;
-    if (std::sqrt(sq / clip.size()) < 0.005) { out.error_message = "环境过安静未检测到人声，请重试"; return out; }
-    auto anchors = SpeakerSwitchAnalyzer::extract_bilingual_anchors(clip.data(), clip.size(),
+    for (size_t i = 0; i < samples; ++i) sq += static_cast<double>(clip[i]) * clip[i];
+    if (std::sqrt(sq / samples) < 0.005) { out.error_message = "环境过安静未检测到人声，请重试"; return out; }
+    auto anchors = SpeakerSwitchAnalyzer::extract_bilingual_anchors(clip, samples,
         [this](const float* p, size_t n) { return run_campp_extract(p, n); });
     if (anchors.empty()) { out.error_message = "声纹提取失败，请检查 CAM++ 模型文件"; return out; }
     { std::lock_guard<std::mutex> lk(state_mu_); self_anchors_ = anchors; }
@@ -2586,6 +2592,7 @@ std::string CoreSession::build_replay_metrics_json(
         const int64_t ar = std::max<int64_t>(0, c.wall_ms - origin_wall_ms);
         const int64_t tr_rel = tr ? std::max<int64_t>(0, tr->wall_ms - origin_wall_ms) : 0;
         const int64_t e2e = tr ? std::max<int64_t>(0, tr_rel - re) : 0;
+        if (tr && !tr->translated_text.empty()) ++out.translated_count;
         if (tr) { lats.push_back(e2e); if (tr->echoed_prompt) ++leaks; cached_sum += tr->cached_tokens; ++cached_n; }
         if (i > 0) turns_ss << ",";
         turns_ss << "{\"recordId\":" << c.record_id << ",\"segmentId\":" << c.segment_id << ",\"role\":" << json_str(c.role)
@@ -2613,6 +2620,7 @@ std::string CoreSession::build_replay_metrics_json(
     const auto sched_st = scheduler_->stats();
 
     out.turn_count = static_cast<int>(tel.commits.size()); out.speaker_count = static_cast<int>(speakers.size());
+    out.tts_clause_count = static_cast<int>(tel.tts_clauses.size());
     out.prompt_leak_count = leaks; out.p50_latency_ms = p50; out.p90_latency_ms = p90;
     out.max_partial_gap_ms = tel.max_partial_gap_ms; out.avg_cached_tokens = avg_cached;
     out.proc_cpu_ms = cpu_ms; out.rss_end_mb = rss1;

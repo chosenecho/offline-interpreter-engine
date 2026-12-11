@@ -3,6 +3,8 @@
 param(
     [ValidateSet('arm64-v8a','x86_64')][string[]]$Targets = @('arm64-v8a','x86_64'),
     [switch]$EnableVulkan,
+    [switch]$KleidiAI,
+    [ValidateRange(1,64)][int]$Jobs = 6,
     [string]$DevEcoRoot = 'C:\Program Files\Huawei\DevEco Studio',
     [string]$CacheRoot = (Join-Path $env:USERPROFILE '.cache/offline-interpreter-native')
 )
@@ -19,8 +21,8 @@ $toolchain = Join-Path $native 'build/cmake/ohos.toolchain.cmake'
 foreach ($p in @($cmake,$ninja,$strip,$toolchain)) {
     if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing OHOS build tool: $p" }
 }
-$pin = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tools/llama-revision.txt') -Raw).Trim()
-if ($pin -notmatch '^[0-9a-f]{40}$') { throw 'Invalid tools/llama-revision.txt' }
+$pin = (Get-Content -LiteralPath (Join-Path $PSScriptRoot '../cmake/llama-revision.txt') -Raw).Trim()
+if ($pin -notmatch '^[0-9a-f]{40}$') { throw 'Invalid ../cmake/llama-revision.txt' }
 $llama = Join-Path $CacheRoot "llama-$pin"
 New-Item -ItemType Directory -Force $CacheRoot | Out-Null
 $work = Join-Path $CacheRoot ("build-" + [guid]::NewGuid().ToString('N'))
@@ -45,19 +47,22 @@ try {
     $dirty = & git -C $llama status --porcelain --untracked-files=all
     if ($LASTEXITCODE -ne 0 -or $dirty) { throw "Modified/unreadable pinned llama.cpp checkout: $llama" }
 
-    # Mirror the layout, including native-core and reviewed HarmonyOS adapter sources.
-    $src = Join-Path $work 'entry/src/main/cpp'
-    $coreDst = Join-Path $work 'native-core'
-    $tools = Join-Path $work 'tools'
-    New-Item -ItemType Directory -Force $src,$coreDst,$tools | Out-Null
-    Copy-Item (Join-Path $PSScriptRoot 'entry/src/main/cpp/*') $src -Recurse
-    Copy-Item (Join-Path $PSScriptRoot '..\native-core\*') $coreDst -Recurse
-    Copy-Item (Join-Path $PSScriptRoot 'tools/llama-revision.txt') $tools
+    # Stage native sources only. Do not copy build trees, libraries or local weights.
+    $src = Join-Path $work 'native-core'
+    $platform = Join-Path $src 'harmony/sdk/src/main'
+    New-Item -ItemType Directory -Force $platform | Out-Null
+    foreach ($part in @('CMakeLists.txt','cmake','include','src','third_party')) {
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../$part") -Destination $src -Recurse
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CMakeLists.txt') -Destination (Join-Path $src 'harmony')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'sdk/src/main/cpp') -Destination $platform -Recurse
     $outputs = @()
     foreach ($abi in $Targets) {
-        $argsAbi = if ($abi -eq 'arm64-v8a') {
+        $argsAbi = if ($abi -eq 'arm64-v8a' -and $KleidiAI) {
             @('-DGGML_CPU_KLEIDIAI=ON', '-DCMAKE_C_FLAGS=-O3 -march=armv8.2-a+dotprod+fp16+i8mm+bf16 -D_GNU_SOURCE',
               '-DCMAKE_CXX_FLAGS=-O3 -march=armv8.2-a+dotprod+fp16+i8mm+bf16 -D_GNU_SOURCE')
+        } elseif ($abi -eq 'arm64-v8a') {
+            @('-DGGML_CPU_KLEIDIAI=OFF','-DCMAKE_C_FLAGS=-O3 -D_GNU_SOURCE','-DCMAKE_CXX_FLAGS=-O3 -D_GNU_SOURCE')
         } else {
             @('-DGGML_CPU_KLEIDIAI=OFF','-DGGML_AVX=ON','-DGGML_AVX2=ON','-DGGML_FMA=ON','-DGGML_F16C=ON',
               '-DCMAKE_C_FLAGS=-mavx2 -mfma -mf16c -D_GNU_SOURCE','-DCMAKE_CXX_FLAGS=-mavx2 -mfma -mf16c -D_GNU_SOURCE')
@@ -65,14 +70,14 @@ try {
         $dir = Join-Path $work "out-$abi"
         Invoke-Checked $cmake (@('-G','Ninja',"-DCMAKE_MAKE_PROGRAM=$ninja",'-S',$src,'-B',$dir,
             "-DCMAKE_TOOLCHAIN_FILE=$toolchain","-DOHOS_ARCH=$abi",'-DOHOS_STL=c++_static',
-            '-DCMAKE_BUILD_TYPE=Release','-DENABLE_LLAMA_CPP=ON',"-DLLAMA_CPP_DIR=$llama") + $argsAbi)
-        Invoke-Checked $cmake @('--build',$dir,'--parallel',[string][Environment]::ProcessorCount,'--target','offline_ai_napi')
+            '-DCMAKE_BUILD_TYPE=Release','-DOFFLINE_AI_BUILD_HARMONY=ON','-DENABLE_LLAMA_CPP=ON',"-DLLAMA_CPP_DIR=$llama") + $argsAbi)
+        Invoke-Checked $cmake @('--build',$dir,'--parallel',[string]$Jobs,'--target','offline_ai_napi')
         $p = Join-Path $dir 'liboffline_ai_napi.so'
         if (-not (Test-Path -LiteralPath $p -PathType Leaf) -or (Get-Item $p).Length -le 0) {
             throw "Missing or empty $abi output: $p"
         }
         Invoke-Checked $strip @('--strip-unneeded',$p)
-        $outputs += @{ Path=$p; Dest=(Join-Path $PSScriptRoot "entry/libs/$abi/liboffline_ai_napi.so") }
+        $outputs += @{ Path=$p; Dest=(Join-Path $PSScriptRoot "sdk/libs/$abi/liboffline_ai_napi.so") }
     }
     foreach ($f in $outputs) {
         New-Item -ItemType Directory -Force (Split-Path $f.Dest) | Out-Null
@@ -105,7 +110,7 @@ try {
         if ($actualHash -ne $ortHashes[$abi]) {
             throw "SHA256 mismatch for standalone OHOS libonnxruntime.so ($abi): expected $($ortHashes[$abi]), got $actualHash"
         }
-        $dstDir = Join-Path $PSScriptRoot "entry/libs/$abi"
+        $dstDir = Join-Path $PSScriptRoot "sdk/libs/$abi"
         New-Item -ItemType Directory -Force $dstDir | Out-Null
         Copy-Item -LiteralPath $ortCached -Destination (Join-Path $dstDir 'libonnxruntime.so') -Force
 

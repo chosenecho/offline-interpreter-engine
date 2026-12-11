@@ -1,16 +1,27 @@
 cmake_minimum_required(VERSION 3.20)
-project(offline_ai_core LANGUAGES C CXX)
+project(offline_ai_core VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-option(OFFLINE_AI_BUILD_TESTS "Build standalone host C++17 unit tests for native-core" OFF)
+option(OFFLINE_AI_BUILD_TESTS "Build native C++17 tests" OFF)
+option(ENABLE_LLAMA_CPP "Build the ASR decoder and translator" ON)
+option(OFFLINE_AI_BUILD_CLI "Build the offline replay CLI" OFF)
+option(OFFLINE_AI_BUILD_HARMONY "Build HarmonyOS N-API adapter" OFF)
+set(LLAMA_CPP_DIR "" CACHE PATH "Clean pinned llama.cpp checkout")
+
+if(ENABLE_LLAMA_CPP)
+    include(cmake/llama.cmake)
+elseif(NOT OFFLINE_AI_BUILD_TESTS OR OFFLINE_AI_BUILD_CLI OR OFFLINE_AI_BUILD_HARMONY OR NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+    message(FATAL_ERROR "Disabling inference is only supported for standalone logic tests")
+endif()
 
 add_library(offline_ai_core STATIC
     src/campp_engine.cpp
     src/core_session.cpp
     src/inference_scheduler.cpp
+    src/interpreter.cpp
     src/kokoro_tts_engine.cpp
     src/qwen3asr_engine.cpp
     src/sentence_committer.cpp
@@ -27,22 +38,41 @@ target_include_directories(offline_ai_core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}"
 )
 
-if(UNIX AND NOT APPLE)
+if(ANDROID)
+    target_link_libraries(offline_ai_core PUBLIC dl)
+elseif(UNIX AND NOT APPLE)
     target_link_libraries(offline_ai_core PUBLIC pthread dl)
 endif()
 
 if(ENABLE_LLAMA_CPP)
     target_compile_definitions(offline_ai_core PUBLIC ENABLE_LLAMA_CPP=1)
-    if(DEFINED LLAMA_CPP_DIR AND EXISTS "${LLAMA_CPP_DIR}/include")
-        target_include_directories(offline_ai_core PUBLIC "${LLAMA_CPP_DIR}/include")
-    endif()
-    if(TARGET llama)
-        target_link_libraries(offline_ai_core PUBLIC llama)
-    endif()
+    target_link_libraries(offline_ai_core PUBLIC llama)
+endif()
+
+if(OFFLINE_AI_BUILD_CLI)
+    add_executable(interpreter_probe tools/interpreter_probe.cpp)
+    target_link_libraries(interpreter_probe PRIVATE offline_ai_core)
+    add_executable(pcm_example examples/pcm.cpp)
+    target_link_libraries(pcm_example PRIVATE offline_ai_core)
+endif()
+
+if(ANDROID AND ENABLE_LLAMA_CPP)
+    add_library(offline_interpreter_jni SHARED android/jni.cpp)
+    target_link_libraries(offline_interpreter_jni PRIVATE offline_ai_core)
+    target_link_options(offline_interpreter_jni PRIVATE -Wl,--exclude-libs,ALL -Wl,--gc-sections)
+endif()
+
+if(OFFLINE_AI_BUILD_HARMONY)
+    add_subdirectory(harmony)
 endif()
 
 if(OFFLINE_AI_BUILD_TESTS)
     enable_testing()
+    if(OFFLINE_AI_BUILD_CLI)
+        add_executable(test_replay_sdk tests/test_replay_sdk.cpp)
+        target_link_libraries(test_replay_sdk PRIVATE offline_ai_core)
+        target_compile_options(test_replay_sdk PRIVATE -UNDEBUG)
+    endif()
     add_executable(test_native_core tests/test_native_core.cpp)
     target_link_libraries(test_native_core PRIVATE offline_ai_core)
     add_test(NAME native_core_unit_tests COMMAND test_native_core)
@@ -54,4 +84,10 @@ if(OFFLINE_AI_BUILD_TESTS)
     add_executable(test_property_suite tests/test_property_suite.cpp)
     target_link_libraries(test_property_suite PRIVATE offline_ai_core)
     add_test(NAME property_based_tests COMMAND test_property_suite)
+    add_executable(test_sdk tests/test_sdk.c)
+    target_link_libraries(test_sdk PRIVATE offline_ai_core)
+    add_test(NAME sdk_c_api COMMAND test_sdk)
+    foreach(test IN ITEMS test_native_core test_core_logic test_property_suite test_sdk)
+        target_compile_options(${test} PRIVATE -UNDEBUG)
+    endforeach()
 endif()

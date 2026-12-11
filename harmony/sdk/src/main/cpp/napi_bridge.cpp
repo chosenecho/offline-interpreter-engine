@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "offline_interpreter.h"
 #include "offline_ai/core_session.h"
 #include "offline_ai/inference_scheduler.h"
 #include "ohos_audio_io.h"
@@ -156,13 +157,13 @@ napi_value make_f32_array(napi_env e, const std::vector<float>& vec) {
     return arr;
 }
 
-napi_threadsafe_function make_tsfn(napi_env e, napi_value fn, const char* name, napi_threadsafe_function_call_js cb) {
+napi_threadsafe_function make_tsfn(napi_env e, napi_value fn, const char* name, napi_threadsafe_function_call_js cb, size_t capacity = 0) {
     napi_valuetype vt = napi_undefined;
     if (!fn || napi_typeof(e, fn, &vt) != napi_ok || vt != napi_function) return nullptr;
     napi_value rn = nullptr;
     napi_create_string_utf8(e, name, NAPI_AUTO_LENGTH, &rn);
     napi_threadsafe_function tsfn = nullptr;
-    napi_create_threadsafe_function(e, fn, nullptr, rn, 0, 1, nullptr, nullptr, nullptr, cb, &tsfn);
+    napi_create_threadsafe_function(e, fn, nullptr, rn, capacity, 1, nullptr, nullptr, nullptr, cb, &tsfn);
     return tsfn;
 }
 
@@ -248,6 +249,8 @@ void call_js_enroll_progress_cb(napi_env e, napi_value js_cb, void*, void* data)
     }
     delete p;
 }
+
+#include "pcm_binding.h"
 
 // --- CoreSession N-API Exports ---
 
@@ -621,6 +624,10 @@ napi_value CoreSessionRelease(napi_env e, napi_callback_info info) {
 napi_value InitModule(napi_env env, napi_value exports) {
     offline_ai::register_ohos_platform_hooks();
     napi_property_descriptor desc[] = {
+        NAPI_FN("pcmCreate", PcmCreate),
+        NAPI_FN("pcmControl", PcmControl),
+        NAPI_FN("pcmPush", PcmPush),
+        NAPI_FN("pcmRelease", PcmRelease),
         NAPI_FN("coreSessionCreate", CoreSessionCreate),
         NAPI_FN("coreSessionInitCoreAsync", CoreSessionInitCoreAsync),
         NAPI_FN("coreSessionInitTtsAsync", CoreSessionInitTtsAsync),

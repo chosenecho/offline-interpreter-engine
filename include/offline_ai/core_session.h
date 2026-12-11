@@ -53,6 +53,9 @@ public:
     virtual ~AudioOutputAdapter() = default;
     virtual int64_t start_stream(int sample_rate_hz, float speed, bool manual) = 0;
     virtual void push_pcm_int16(int64_t token, const int16_t* pcm, size_t n_samples) = 0;
+    virtual void push_subtitle_pcm(int64_t token, int64_t /*subtitle_id*/, const int16_t* pcm, size_t n) {
+        push_pcm_int16(token, pcm, n);
+    }
     virtual bool end_and_wait_drain(int64_t token) = 0;
     virtual void abort_all() = 0;
     virtual void set_idle_draining(int64_t /*token*/, bool /*idle*/) {}
@@ -103,6 +106,7 @@ struct ReplayRunResult {
     bool ok = false;
     std::string error_message, metrics_json;
     int turn_count = 0, speaker_count = 0, prompt_leak_count = 0;
+    int translated_count = 0, tts_clause_count = 0;
     int64_t p50_latency_ms = 0, p90_latency_ms = 0, max_partial_gap_ms = 0;
     double avg_cached_tokens = 0.0;
     int64_t proc_cpu_ms = 0, rss_end_mb = 0;
@@ -140,6 +144,7 @@ public:
     bool stop();
     void cancel_pending_capture();
     void wait_for_inference_idle();
+    void wait_for_all_tasks_idle();
 
     void push_audio(const float* pcm, size_t n_samples);
     void flush_held_now();
@@ -149,6 +154,7 @@ public:
     void cancel_playback();
 
     EnrollResult enroll_self_voiceprint(int duration_ms, std::function<void(float progress, float rms)> on_progress);
+    EnrollResult enroll_voiceprint_pcm(const float* clip, size_t samples);
 
     bool rename_speaker(const std::string& speaker_id, const std::string& new_name);
     bool merge_speakers(const std::string& from_id, const std::string& into_id);
@@ -272,7 +278,6 @@ private:
     std::shared_ptr<KokoroTtsEngine> ensure_kokoro_loaded();
     bool start_mic_impl(const std::string& session_id, std::optional<uint64_t> expected_intent_gen);
     void schedule_asr_stream_reset(const std::shared_ptr<Qwen3AsrEngine>& asr_ref, int64_t stream_id, const char* trace_name);
-    void wait_for_all_tasks_idle();
     void emit_event(const std::string& type, const std::string& payload);
     void emit_subtitles_snapshot();
     void emit_subtitle_upsert(int64_t card_id, bool persist = true);

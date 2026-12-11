@@ -1,0 +1,10 @@
+.hvigor/
+.idea/
+**/build/
+**/libs/
+**/oh_modules/
+**/oh-package-lock.json5
+local.properties
+BuildProfile.ets
+*.har
+*.hap

@@ -1,0 +1,35 @@
+# offline-interpreter-engine · v0.1.0-alpha 本地预览
+
+此版本供开发接入和设备验证。尚未通过双端真机验收，第三方分发核对仍在进行，请保留在本地。模型、词表、录音和签名材料均单独管理。
+
+如果从 Git 仓库打开本文，直接阅读 [中文指南](README.zh-CN.md) 和 [验证记录](docs/validation.md)。在二进制包中使用下列文件。
+
+| 路径 | 用途 |
+| --- | --- |
+| source/ | 与 REVISION 对应的独立引擎源码。先读 source/README.zh-CN.md、source/docs/mobile.md 和 source/docs/validation.md |
+| source.zip | 同一提交的 Git 源码归档 |
+| offline-interpreter-engine-0.1.0-alpha.aar | Android ARM64 SDK。使用示例见 source/android/sample |
+| offline-interpreter.har | HarmonyOS ARM64 和 x86_64 SDK。使用示例见 source/harmony/sample |
+| samples/ | Android 调试 APK 与未签名 HarmonyOS HAP，后者安装前需要本地签名 |
+| android/arm64-v8a/、ohos/arm64-v8a/ | 对应平台的回放 CLI、PCM 示例、测试程序及 ONNX Runtime 动态库 |
+| SHA256SUMS | 包内文件 SHA-256 清单。检查时保留原始换行 |
+| LICENSE、THIRD_PARTY_NOTICES.md、third_party/notices/ | 自研 MIT 许可、第三方清单和工具链声明。清单内源码链接从 source/ 打开 |
+
+在包根目录使用 PowerShell 校验。建议先校验，再在工作副本中构建。
+
+~~~powershell
+Get-Content SHA256SUMS | ForEach-Object {
+    $hash, $path = $_ -split '  ', 2
+    if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hash) { throw "校验失败 $path" }
+}
+~~~
+
+按 source/models/README.md 准备模型，再从包根目录运行下列命令。将 DEVICE_ID 更换为已授权的调试设备。鸿蒙侧替换平台名和程序路径，两端的运行库不可混用。
+
+~~~powershell
+python source/tools/check_models.py out/models --tts
+python source/tools/device_tests.py android android/arm64-v8a --serial DEVICE_ID
+python source/tools/device_tests.py ohos ohos/arm64-v8a --serial DEVICE_ID
+~~~
+
+重新打包时，在干净的独立 Git 仓库中按移动端文档构建两个 SDK 和示例。将 tools/build.py 的双端 ARM64 Release 输出都放在 out 下，再运行 `python tools/package_preview.py --ndk ANDROID_NDK --ohos OHOS_NATIVE --native out --output out/preview`。输出目录须为新路径。

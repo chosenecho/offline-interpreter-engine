@@ -353,7 +353,26 @@ private:
     std::atomic<uint64_t> cancel_seq_{0};
 };
 
-// Streaming OHAudio Renderer with gapless multi-clause pipelining, 2.2s warm-hold & 0-underrun idle_draining ring.
+inline bool has_private_media_route() {
+    OH_AudioRoutingManager* manager = nullptr;
+    OH_AudioDeviceDescriptorArray* devices = nullptr;
+    if (OH_AudioManager_GetAudioRoutingManager(&manager) != AUDIOCOMMON_RESULT_SUCCESS || !manager ||
+        OH_AudioRoutingManager_GetPreferredOutputDevice(manager, AUDIOSTREAM_USAGE_MUSIC, &devices)
+            != AUDIOCOMMON_RESULT_SUCCESS || !devices) return false;
+    bool ok = devices->size > 0;
+    for (uint32_t i = 0; ok && i < devices->size; ++i) {
+        OH_AudioDevice_Type type = AUDIO_DEVICE_TYPE_INVALID;
+        ok = devices->descriptors[i] &&
+            OH_AudioDeviceDescriptor_GetDeviceType(devices->descriptors[i], &type) == AUDIOCOMMON_RESULT_SUCCESS &&
+            (type == AUDIO_DEVICE_TYPE_WIRED_HEADSET || type == AUDIO_DEVICE_TYPE_WIRED_HEADPHONES ||
+             type == AUDIO_DEVICE_TYPE_BLUETOOTH_A2DP || type == AUDIO_DEVICE_TYPE_USB_HEADSET ||
+             type == AUDIO_DEVICE_TYPE_HEARING_AID);
+    }
+    OH_AudioRoutingManager_ReleaseDevices(manager, devices);
+    return ok;
+}
+
+// Drop a stream on any route change. Re-check the media route before a new stream.
 class OhosAudioOutputAdapter final : public offline_ai::AudioOutputAdapter {
 public:
     ~OhosAudioOutputAdapter() override { abort_all(); }
@@ -365,6 +384,7 @@ public:
         }
         abort_all();
         std::lock_guard<std::mutex> life_lk(lifecycle_mu_);
+        if (!has_private_media_route()) return 0;
         const int sr = sample_rate_hz >= 44100 ? 44100 : sample_rate_hz >= 24000 ? 24000 : sample_rate_hz >= 22050 ? 22050 : 16000;
         const float spd = std::max(0.5f, std::min(2.0f, speed));
 
@@ -375,6 +395,11 @@ public:
         OH_AudioStreamBuilder_SetSampleFormat(b, AUDIOSTREAM_SAMPLE_S16LE);
         OH_AudioStreamBuilder_SetEncodingType(b, AUDIOSTREAM_ENCODING_TYPE_RAW);
         OH_AudioStreamBuilder_SetRendererInfo(b, AUDIOSTREAM_USAGE_MUSIC);
+        if (OH_AudioStreamBuilder_SetRendererOutputDeviceChangeCallback(b, &on_route_change, this)
+            != AUDIOSTREAM_SUCCESS) {
+            OH_AudioStreamBuilder_Destroy(b);
+            return 0;
+        }
         OH_AudioStreamBuilder_SetRendererWriteDataCallback(b, &OhosAudioOutputAdapter::on_write_data, this);
         OH_AudioStreamBuilder_SetRendererInterruptCallback(b, &OhosAudioOutputAdapter::on_interrupt, this);
         OH_AudioStreamBuilder_SetRendererErrorCallback(b, &OhosAudioOutputAdapter::on_error, this);
@@ -417,7 +442,7 @@ public:
                     std::lock_guard<std::mutex> lk(mu_);
                     if (token == active_token_ && !cancelled_ && renderer_ && !started_) { started_ = true; r = renderer_; }
                 }
-                if (r && OH_AudioRenderer_Start(r) != AUDIOSTREAM_SUCCESS) failed = true;
+                if (r && (!has_private_media_route() || OH_AudioRenderer_Start(r) != AUDIOSTREAM_SUCCESS)) failed = true;
             }
             if (failed) abort_all();
         }
@@ -602,6 +627,10 @@ private:
     void cancel_from_cb() {
         { std::lock_guard<std::mutex> lk(mu_); cancelled_ = true; ring_head_ = ring_size_ = 0; }
         drain_cv_.notify_all();
+    }
+
+    static void on_route_change(OH_AudioRenderer*, void* ud, OH_AudioStream_DeviceChangeReason) {
+        if (auto* self = static_cast<OhosAudioOutputAdapter*>(ud)) self->cancel_from_cb();
     }
 
     static void on_interrupt(OH_AudioRenderer*, void* ud, OH_AudioInterrupt_ForceType type, OH_AudioInterrupt_Hint hint) {

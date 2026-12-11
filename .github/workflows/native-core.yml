@@ -1,0 +1,50 @@
+name: Native engine
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s ./tests -p 'test_*.py'
+      - name: Missing dependency must fail before compilation
+        run: |
+          if cmake -S . -B negative > configure.log 2>&1; then exit 1; fi
+          grep -F LLAMA_CPP_DIR configure.log
+      - name: Test without weights
+        run: |
+          cmake -S . -B logic -DENABLE_LLAMA_CPP=OFF -DOFFLINE_AI_BUILD_TESTS=ON
+          cmake --build logic --parallel 3
+          ctest --test-dir logic --output-on-failure --timeout 180
+      - name: Build standalone Android ARM64
+        run: |
+          pin=$(cat ./cmake/llama-revision.txt)
+          git init llama
+          git -C llama fetch --depth=1 https://github.com/ggml-org/llama.cpp.git "$pin"
+          git -C llama checkout --detach FETCH_HEAD
+          python3 ./tools/build.py android --sdk "$ANDROID_NDK_HOME" --llama llama --out out --jobs 3
+
+  # DevEco SDK is installed locally. Never run external PR code on this runner.
+  harmony:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, deveco]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: |
+          python ./tools/build.py ohos --sdk "$env:OHOS_NATIVE_HOME" --llama "$env:LLAMA_CPP_DIR" --out "$env:RUNNER_TEMP/oi-$env:GITHUB_RUN_ID"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./harmony/build_native.ps1
+          ./harmony/build_har.ps1

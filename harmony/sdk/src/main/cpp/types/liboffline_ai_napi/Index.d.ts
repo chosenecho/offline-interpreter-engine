@@ -61,3 +61,7 @@ export const coreSessionUndoClear: (handle: number) => boolean;
 export const coreSessionDiscardUndo: (handle: number) => void;
 export const coreSessionRunReplayAsync: (handle: number, filePath: string, fileName: string, targetLangCode: string, realTimePacing: boolean, enableTts?: boolean) => Promise<NativeReplayRunResult>;
 export const coreSessionRelease: (handle: number) => void;
+export const pcmCreate: (event: (type: string, json: string) => void, audio: (id: number, hz: number, data: Int16Array) => void) => number;
+export const pcmControl: (handle: number, op: string, text: string, flag: boolean) => Promise<boolean>;
+export const pcmPush: (handle: number, samples: Float32Array, enroll: boolean) => boolean;
+export const pcmRelease: (handle: number) => void;

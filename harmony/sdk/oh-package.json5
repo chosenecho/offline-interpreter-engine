@@ -1,0 +1,10 @@
+{
+  "name": "offline-interpreter-engine",
+  "version": "0.1.0-alpha",
+  "main": "Index.ets",
+  "license": "MIT",
+  "description": "Offline interpreter SDK for HarmonyOS",
+  "dependencies": {
+    "liboffline_ai_napi.so": "file:./src/main/cpp/types/liboffline_ai_napi"
+  }
+}

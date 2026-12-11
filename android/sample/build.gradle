@@ -1,0 +1,17 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'org.offlineinterpreter.demo'
+    compileSdk 37
+    defaultConfig {
+        applicationId 'org.offlineinterpreter.demo'
+        minSdk 31
+        targetSdk 37
+        versionCode 1
+        versionName '0.1.0-alpha'
+    }
+}
+
+dependencies {
+    implementation files(providers.gradleProperty('sdkAar').getOrElse('../sdk/build/outputs/aar/sdk-release.aar'))
+}

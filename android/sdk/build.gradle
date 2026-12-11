@@ -1,0 +1,39 @@
+plugins { id 'com.android.library' }
+
+android {
+    namespace 'org.offlineinterpreter'
+    compileSdk 37
+    defaultConfig {
+        minSdk 31
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+    sourceSets.main.jniLibs.srcDirs = ["build/staged/jni"]
+}
+
+tasks.register('stageNative', Sync) {
+    def source = providers.gradleProperty("nativeDir")
+    def runtime = providers.gradleProperty("ortAar")
+    def abi = providers.gradleProperty("abi").getOrElse("arm64-v8a")
+    if (!(abi in ["arm64-v8a", "x86_64"])) throw new GradleException("Unsupported ABI: $abi")
+    into layout.buildDirectory.dir('staged/jni')
+    from(source) {
+        include 'liboffline_interpreter_jni.so'
+        into abi
+    }
+    from({ zipTree(runtime.get()) }) {
+        include "jni/${abi}/libonnxruntime.so"
+        eachFile { it.path = it.path.substring(4) }
+        includeEmptyDirs = false
+    }
+    doFirst {
+        if (!file(source.get() + '/liboffline_interpreter_jni.so').isFile()) throw new GradleException('Missing JNI library')
+        def hash = java.security.MessageDigest.getInstance('SHA-256').digest(file(runtime.get()).bytes).encodeHex().toString()
+        if (hash != '04a4617a9c797cf49225595e45b5546081cb34c86ac817581141577d3b7dbfe2')
+            throw new GradleException('Expected onnxruntime-android-1.22.0.aar')
+    }
+    doLast {
+        if (!new File(destinationDir, "${abi}/libonnxruntime.so").isFile())
+            throw new GradleException("Missing ONNX Runtime for $abi")
+    }
+}
+preBuild.dependsOn stageNative

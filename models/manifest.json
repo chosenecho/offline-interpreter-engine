@@ -1,0 +1,95 @@
+{
+  "version": "0.1.0-alpha",
+  "files": [
+    {
+      "component": "vad",
+      "path": "silero-vad-v5/silero_vad.onnx",
+      "format": "onnx",
+      "required": true,
+      "bytes": 2313101,
+      "sha256": "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396",
+      "source": "https://www.modelscope.cn/models/manyeyes/silero-vad-v5-onnx/resolve/master/silero_vad.onnx"
+    },
+    {
+      "component": "asr_encoder",
+      "path": "qwen3-asr-0.6b/qwen3_asr_encoder.int8.onnx",
+      "format": "onnx",
+      "required": true,
+      "bytes": 199926654,
+      "sha256": "73ee0b672abdcbd30a37dca75855bb17a98f9022ee96ba14f405a62fced69fe8",
+      "source": "tools/export_qwen3_asr.py (Qwen/Qwen3-ASR-0.6B)"
+    },
+    {
+      "component": "asr_decoder",
+      "path": "qwen3-asr-0.6b/qwen3-asr-0.6b-q8_0.gguf",
+      "format": "gguf",
+      "required": true,
+      "bytes": 639443456,
+      "sha256": "1a702a136edc769f20f56376f4c1aac0597e56b8518d6644bd700bad27ea45e7",
+      "source": "tools/export_qwen3_asr.py (Qwen/Qwen3-ASR-0.6B)"
+    },
+    {
+      "component": "speaker",
+      "path": "campp/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx",
+      "format": "onnx",
+      "required": true,
+      "bytes": 28281164,
+      "sha256": "aa3cfc16963a10586a9393f5035d6d6b57e98d358b347f80c2a30bf4f00ceba2",
+      "source": "https://www.modelscope.cn/models/fengge2024/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx/resolve/master/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+    },
+    {
+      "component": "translator",
+      "path": "hy-mt3-1.8b/Hy-MT3-1.8B-Q4_K_M.gguf",
+      "format": "gguf",
+      "required": true,
+      "bytes": 1348432160,
+      "sha256": "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942",
+      "source": "https://www.modelscope.cn/models/Tencent-Hunyuan/Hy-MT3-1.8B-GGUF/resolve/master/Hy-MT3-1.8B-Q4_K_M.gguf"
+    },
+    {
+      "component": "tts",
+      "path": "matcha-zh-en/model-steps-3.onnx",
+      "format": "onnx",
+      "required": false,
+      "bytes": 75717082,
+      "sha256": "524286bf6cf11be74329ae1c682ac69e34d6860c2ea9fd1290319d561540b16a",
+      "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/matcha-icefall-zh-en.tar.bz2"
+    },
+    {
+      "component": "tts",
+      "path": "matcha-zh-en/vocos-16khz-univ.onnx",
+      "format": "onnx",
+      "required": false,
+      "bytes": 53882848,
+      "sha256": "b599142a1fb8ff03de3e84ac35ff537c619e56f4267a6fe894851a42844acf9e",
+      "source": "https://www.modelscope.cn/models/dengcunqin/matcha_tts_zh_en_20251010/resolve/master/vocos-16khz-univ.onnx"
+    },
+    {
+      "component": "tts",
+      "path": "matcha-zh-en/tokens.txt",
+      "format": "txt",
+      "required": false,
+      "bytes": 21146,
+      "sha256": "77fee8e5e5dd96b3547119e6159292c648e99e065c54c97777722e3ce710b9a4",
+      "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/matcha-icefall-zh-en.tar.bz2"
+    },
+    {
+      "component": "tts",
+      "path": "matcha-zh-en/lexicon.txt",
+      "format": "txt",
+      "required": false,
+      "bytes": 1400278,
+      "sha256": "599efdcdaff4df2a123ce988c2cb90abcd59b919ef609ce36eb587d68b7ca2c0",
+      "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/matcha-icefall-zh-en.tar.bz2"
+    },
+    {
+      "component": "tts",
+      "path": "matcha-zh-en/lexicon-us-en.txt",
+      "format": "txt",
+      "required": false,
+      "bytes": 5956885,
+      "sha256": "7daaab53a181be9885b853a8582bf1838186317e5dadacbcef9c426d6fa0da14",
+      "source": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_1.tar.bz2"
+    }
+  ]
+}

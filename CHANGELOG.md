@@ -1,0 +1,10 @@
+# Changelog
+
+## 0.1.0-alpha · Local preview, unreleased
+
+- Extracted the C++17 inference pipeline with a pinned llama.cpp build and a C session API.
+- Added Android JNI and Kotlin bindings, a HarmonyOS N-API and ArkTS package, and sample consumers for both platforms.
+- Added a replay CLI, a PCM callback example, model verification, ASR export, fixture generation and regression scoring.
+- Added native tests, device runners and independent build checks. See [validation results and outstanding release checks](docs/validation.md).
+
+The public API and package layout may change during the preview. Model weights are provisioned separately.

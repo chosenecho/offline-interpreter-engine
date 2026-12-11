@@ -1,0 +1,13 @@
+pluginManagement {
+    repositories { google(); mavenCentral(); gradlePluginPortal() }
+    resolutionStrategy {
+        eachPlugin {
+            if (requested.id.id.startsWith("com.android.")) {
+                useModule("com.android.tools.build:gradle:9.5.3")
+            }
+        }
+    }
+}
+dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+rootProject.name = "offline-interpreter-engine"
+include ":sdk", ":sample"
