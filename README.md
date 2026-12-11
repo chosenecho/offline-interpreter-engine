@@ -28,6 +28,8 @@ For model-free logic tests, use a separate build directory with `-DENABLE_LLAMA_
 
 Prepare the [model files](models/README.md). Make a compatible CPU runtime available as `libonnxruntime.so` on the library search path. The loader requests C API 16. The Linux test used ONNX Runtime 1.22.1. Supply 16 kHz mono PCM16 little-endian audio. Use a fresh output path.
 
+After exporting Qwen3-ASR into `out/export`, run `python3 tools/prepare_models.py out/models --asr-dir out/export --tts --download` to fetch missing sources and verify the complete set. Omit `--download` for an offline cache. Use a new destination. See [offline validation](docs/validation.md) for the Linux network isolation and cache checks.
+
 ~~~sh
 export LD_LIBRARY_PATH="$PWD/out/runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 python3 tools/check_models.py out/models --tts

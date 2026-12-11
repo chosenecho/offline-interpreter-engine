@@ -2,6 +2,13 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 2
+
+- Verified the upstream CPU model files, the archive members and the ASR snapshot metadata. Added a cache-based provisioning tool with optional downloads.
+- Replayed both directions without external network access on Linux, with checks for file creation and network calls. Added tests for invalid sources and unexpected system calls.
+
+### Initial preview
+
 - Extracted the C++17 inference pipeline with a pinned llama.cpp build and a C session API.
 - Added Android JNI and Kotlin bindings, a HarmonyOS N-API and ArkTS package, and sample consumers for both platforms.
 - Added a replay CLI, a PCM callback example, model verification, ASR export, fixture generation and regression scoring.

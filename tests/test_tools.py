@@ -11,10 +11,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from build import check_elf
 from check_models import MANIFEST, check
 from device_replay import run_replay
+from offline_smoke import audit
 from score_replay import add_score_flags, check_gates, cmd_score, score_single_file
 
 
 class ToolsTest(unittest.TestCase):
+    def test_offline_trace(self):
+        startup = ['123 execve("app", [], []) = 0', '123 openat(AT_FDCWD, "model", O_RDONLY) = 3']
+        writes = ['123 openat(AT_FDCWD, "model.opt.tmp", O_WRONLY|O_CREAT, 0644) = 4',
+                  '123 rename("model.opt.tmp", "model.opt") = 0']
+        audit(startup + writes, {"model.opt"})
+        with self.assertRaises(ValueError):
+            audit(startup + writes, set())
+        with self.assertRaises(ValueError):
+            audit([], set())
+        for line in ['123 socket(AF_INET, SOCK_STREAM, 0) = -1',
+                     '123 openat(AT_FDCWD, "private.pcm", O_CREAT|O_WRONLY, 0644) = 5',
+                     '123 rename("model.opt.tmp", "private.pcm") = 0']:
+            with self.assertRaises(ValueError):
+                audit(startup + [line], {"model.opt"})
+
     def test_replay_transport(self):
         def execute(cmd, **kwargs):
             if "pull" in cmd or "recv" in cmd:

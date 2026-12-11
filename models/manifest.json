@@ -1,5 +1,21 @@
 {
   "version": "0.1.0-alpha",
+  "asrSnapshot": {
+    "source": "https://huggingface.co/Qwen/Qwen3-ASR-0.6B/tree/5eb144179a02acc5e5ba31e748d22b0cf3e303b0",
+    "weights": "model.safetensors",
+    "bytes": 1876091704,
+    "sha256": "79d6cbd4c98c7bbffe9db2edac07f56cd6637d0d5944b27f6c2b8353840323ea"
+  },
+  "archives": {
+    "matcha-icefall-zh-en.tar.bz2": {
+      "bytes": 79033838,
+      "sha256": "271b804af570400d3bcdcb53bf6e53cc9f75180ee763b9f13eb5eaf2b0d086ef"
+    },
+    "kokoro-int8-multi-lang-v1_1.tar.bz2": {
+      "bytes": 147052523,
+      "sha256": "259c9c8bc906d6078e4e0570421885dabb68b539c2f970fcbb890a58eeaf3e9c"
+    }
+  },
   "files": [
     {
       "component": "vad",
