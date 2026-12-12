@@ -12,7 +12,8 @@ import tempfile
 import zipfile
 
 from build import ROOT, TARGETS, check_elf
-from audit_preview import verify_directory
+from audit_preview import verify_archive, verify_directory
+from prepare_samples import prepare
 
 ABI = "arm64-v8a"
 VERSION = "0.1.0-alpha"
@@ -35,9 +36,11 @@ def git(*args):
 def verify_runtime_lock(lock, sdk, notices, pin, ndk, ohos):
     if (pin, ndk, ohos) != (lock["llamaCommit"], lock["ndk"], lock["ohosNative"]):
         raise ValueError("Toolchain or llama.cpp revision differs from the release lock")
+    if {p.name for p in notices.iterdir()} != set(lock["noticeSha256"]):
+        raise ValueError("Notice set differs from the release lock")
     for name, checksum in lock["noticeSha256"].items():
         if digest(notices / name) != checksum:
-            raise ValueError(f"Toolchain notice mismatch: {name}")
+            raise ValueError(f"Third-party notice mismatch: {name}")
     for name, checksum in lock["librarySha256"].items():
         if sdk.get(name, {}).get("sha256") != checksum:
             raise ValueError(f"Runtime binary mismatch: {name}")
@@ -194,8 +197,41 @@ def assemble(args, stage):
     (stage / "SHA256SUMS").write_bytes("".join(checks).encode("utf-8"))
 
 
+def write_archive(folder, archive, *, samples=False):
+    """Write stable paths, modes and timestamps, and verify the exact bytes to be handed off."""
+    count = verify_directory(folder)
+    prefix = "offline-interpreter-samples" if samples else f"v{VERSION}"
+    executables = {f"{platform}/{ABI}/{tool}" for platform in SYSTEM_LIBS for tool in TARGETS}
+    with zipfile.ZipFile(archive, "x") as z:
+        for file in sorted(folder.rglob("*"), key=lambda f: f.relative_to(folder).as_posix()):
+            if not file.is_file():
+                continue
+            key = file.relative_to(folder).as_posix()
+            info = zipfile.ZipInfo(f"{prefix}/{key}")
+            info.create_system = 3
+            info.external_attr = (0o100755 if key in executables else 0o100644) << 16
+            z.writestr(info, file.read_bytes(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+    if verify_archive(archive, samples=samples) != count:
+        raise ValueError("Archived file count differs from verified input")
+    checksum = digest(archive)
+    archive.with_suffix(".zip.sha256").write_bytes(f"{checksum}  {archive.name}\n".encode("ascii"))
+    print(f"{archive.name}: {count} files verified, SHA-256 {checksum}")
+
+
+def write_delivery(stage, delivery):
+    delivery.mkdir()
+    engine = delivery / f"{NAME}-v{VERSION}.zip"
+    write_archive(stage, engine)
+    # Generate consumers from the sealed archive, never from the working tree.
+    consumers = stage.parent / "consumers"
+    prepare(engine, consumers)
+    write_archive(consumers, delivery / f"offline-interpreter-samples-v{VERSION}.zip", samples=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--archives", action="store_true",
+                        help="Emit verified SDK and consumer ZIPs and SHA-256 files instead of an unpacked tree")
     parser.add_argument("--kleidi-har", type=Path, help="Optional ARM64 KleidiAI HAR")
     parser.add_argument("--kleidi-hap", type=Path, help="Matching application for verification only")
     for name in ("ndk", "ohos", "native", "output"):
@@ -211,8 +247,13 @@ def main():
         stage = Path(tmp) / "preview"
         stage.mkdir()
         assemble(args, stage)
-        verify_directory(stage)
-        stage.rename(output)
+        if args.archives:
+            delivery = Path(tmp) / "delivery"
+            write_delivery(stage, delivery)
+            delivery.rename(output)
+        else:
+            verify_directory(stage)
+            stage.rename(output)
     print(output)
 
 

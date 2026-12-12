@@ -98,9 +98,9 @@ def verify_directory(root):
     return len(actual)
 
 
-def verify_archive(path):
+def verify_archive(path, *, samples=False):
     with zipfile.ZipFile(path) as z:
-        prefix = "v0.1.0-alpha/"
+        prefix = "offline-interpreter-samples/" if samples else "v0.1.0-alpha/"
         actual, seen = {}, set()
         for item in z.infolist():
             name = item.filename
@@ -121,6 +121,8 @@ def verify_archive(path):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("preview", type=Path)
-    target = cli.parse_args().preview
-    count = verify_directory(target) if target.is_dir() else verify_archive(target)
+    cli.add_argument("--samples", action="store_true", help="Expect the separate consumer projects ZIP")
+    args = cli.parse_args()
+    target = args.preview
+    count = verify_directory(target) if target.is_dir() else verify_archive(target, samples=args.samples)
     print(f"Verified {count} file hashes and scanned nested package contents")

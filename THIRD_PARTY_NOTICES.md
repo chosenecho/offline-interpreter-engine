@@ -20,6 +20,8 @@ The portable packages use the CPU configuration. The Linux CPU test runtime (1.2
 
 The [mobile runtime lock](third_party/mobile-runtime-lock.json) identifies the reviewed inputs for this local candidate. The packager compares the native runtime hashes, compiler notices, SDK metadata and llama.cpp revision. The Android build checks the ONNX Runtime AAR and verifies both release classpath JARs. For KleidiAI, the 616 files under kai/ were compared byte for byte against the recorded release archive. Their SPDX headers identify Apache-2.0. CMake checks the SHA-256 of sorted SHA256SUMS lines relative to kai/ when configuring the optimized backend. The upstream BSD template is retained for reference.
 
+The packaging tool compares the complete set of 12 tracked notices and three toolchain notices against the SHA-256 values in [the runtime lock](third_party/mobile-runtime-lock.json). Hashes for tracked notices refer to Git archive bytes before any working-tree line ending conversion.
+
 These checks identify specific files. They cannot establish the full set of code linked into a third-party prebuilt library. Retain this inventory, all notice files and the runtime lock with the preview. Treat the samples as unsigned build outputs and sign them locally for testing. Before publication, review the redistribution scope of both toolchains and the prebuilt libraries. Keep models and fixtures separate.
 
 ## Separate model sources

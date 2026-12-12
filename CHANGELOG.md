@@ -2,6 +2,12 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 8
+
+- Preserve a measured pause for one 40 ms frame when confirming punctuation. Filter exact repeated prefixes ending in a colon after a streaming reset. Device retesting is pending.
+- Generate independent Android and HarmonyOS consumers from a verified preview. Package both ZIPs and their SHA-256 sidecars with `tools/package_preview.py --archives`.
+- Check the complete set of 12 tracked notices and three toolchain notices during packaging. Distribution review remains open.
+
 ### Local revision 7
 
 - Remapped local paths in mobile Release builds. The archive now includes unsigned APK and HAP samples. Local Android development builds still produce a debug APK.

@@ -8,6 +8,8 @@
 
 ## 直接接入 SDK
 
+已取得独立示例 ZIP 时，可在本仓库执行 `python -B tools/audit_preview.py --samples 示例包.zip`，然后解压并按包内 README.md 构建。维护者可从同一提交[生成引擎包和独立示例包](docs/mobile.md#打包本地候选版)。
+
 已有本地预览包时，运行 `python -B tools/prepare_samples.py 预览包.zip out/consumers`。生成的 [Android 和鸿蒙示例](docs/mobile.md#从预览包生成独立工程)只引用包内 AAR 和 HAR，编译无需引擎源码或模型。实际听译需另行准备模型。
 
 ## 从源码开始

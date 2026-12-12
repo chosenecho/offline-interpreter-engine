@@ -8,6 +8,8 @@ An offline speech interpreter for HarmonyOS and Android. A C++17 session handles
 
 ## Try a packaged SDK
 
+Maintainers can [package both archives](docs/mobile.md#打包本地候选版) with `tools/package_preview.py --archives` after building both platforms. Check the engine ZIP with `python -B tools/audit_preview.py engine.zip` and the separate sample ZIP with `python -B tools/audit_preview.py --samples samples.zip`. Compare their SHA-256 values with a trusted copy before use.
+
 With a trusted local preview ZIP, run `python -B tools/prepare_samples.py path/to/preview.zip out/consumers`. The [consumer projects](docs/mobile.md#从预览包生成独立工程) use the packaged AAR and HAR directly. No native checkout or model files are needed for compilation. See the [model guide](models/README.md) before running inference.
 
 ## Build a replay client

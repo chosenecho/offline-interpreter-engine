@@ -9,7 +9,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from audit_preview import verify_directory
+from audit_preview import verify_archive, verify_directory
+from package_preview import write_archive, write_delivery
 from prepare_samples import AAR, HAR, PREFIX, prepare
 
 
@@ -45,6 +46,44 @@ def make_preview(path, tamper=False):
 
 
 class SampleProjectTest(unittest.TestCase):
+    def test_delivery_archives_use_same_inputs_and_revision(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            inputs = make_preview(root / "in.zip")
+            with zipfile.ZipFile(root / "in.zip") as src:
+                src.extractall(root)
+            stage, delivery = root / PREFIX, root / "delivery"
+            write_delivery(stage, delivery)
+            self.assertEqual(len(list(delivery.iterdir())), 4)
+            for samples, filename in ((False, "offline-interpreter-engine-v0.1.0-alpha.zip"),
+                                      (True, "offline-interpreter-samples-v0.1.0-alpha.zip")):
+                path = delivery / filename
+                self.assertGreater(verify_archive(path, samples=samples), 10)
+                with self.assertRaises(ValueError):
+                    verify_archive(path, samples=not samples)
+                self.assertEqual((delivery / (filename + ".sha256")).read_text(),
+                                 f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {filename}\n")
+                with zipfile.ZipFile(path) as z:
+                    folder = "offline-interpreter-samples/" if samples else PREFIX
+                    self.assertEqual(z.read(folder + "REVISION"), inputs["REVISION"])
+                    self.assertEqual(z.read(folder + ("harmony/entry/libs/" if samples else "") + HAR),
+                                     inputs[HAR])
+            # A second write to a fresh path must not depend on filesystem timestamps.
+            (stage / "REVISION").touch()
+            write_archive(stage, root / "repeat.zip")
+            self.assertEqual((root / "repeat.zip").read_bytes(),
+                             (delivery / "offline-interpreter-engine-v0.1.0-alpha.zip").read_bytes())
+
+    def test_archive_rejects_changed_staging_tree(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            make_preview(root / "in.zip", tamper=True)
+            with zipfile.ZipFile(root / "in.zip") as src:
+                src.extractall(root)
+            with self.assertRaisesRegex(ValueError, "SHA256SUMS"):
+                write_archive(root / PREFIX, root / "bad.zip")
+            self.assertFalse((root / "bad.zip").exists())
+
     def test_consumer_inputs_and_both_abis(self):
         with tempfile.TemporaryDirectory() as temp:
             base = Path(temp)

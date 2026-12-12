@@ -20,6 +20,8 @@
 
 在包根目录执行 `python -B source/tools/audit_preview.py .` 可核对完整文件清单，并检查嵌套包中的签名、私有文件和本地构建路径。也可以从受信任的源码仓库执行 `python -B tools/audit_preview.py <预览包.zip>`。包内哈希用于检查完整性，来源需另行确认。
 
+单独的示例 ZIP 可用 `python -B tools/audit_preview.py --samples <示例包.zip>` 检查。解压后核对两个包中的 REVISION，按示例包的 README.md 构建。两端通用示例直接引用同一候选版的 AAR 与 HAR。
+
 仅检查清单列出的文件时，在包根目录使用 PowerShell。建议先校验，再在工作副本中构建。
 
 ~~~powershell

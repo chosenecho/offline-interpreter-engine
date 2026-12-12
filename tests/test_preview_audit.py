@@ -94,3 +94,11 @@ class PreviewAuditTest(unittest.TestCase):
             notice.write_bytes(b"modified")
             with self.assertRaises(ValueError):
                 check()
+            notice.write_bytes(b"original")
+            (root / "unreviewed").write_bytes(b"additional notice")
+            with self.assertRaisesRegex(ValueError, "Notice set"):
+                check()
+            (root / "unreviewed").unlink()
+            notice.unlink()
+            with self.assertRaisesRegex(ValueError, "Notice set"):
+                check()

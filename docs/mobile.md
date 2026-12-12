@@ -62,12 +62,31 @@ Interpreter(listener).use { sdk ->
 New-Item -Force -ItemType Directory harmony/sample/entry/libs
 Copy-Item harmony/build/offline-interpreter.har harmony/sample/entry/libs/
 Push-Location harmony/sample
-try { devecocli build } finally { Pop-Location }
+try {
+    ohpm install
+    devecocli build --modules entry
+} finally { Pop-Location }
 ~~~
 
 默认生成 ARM64 与 x86_64 包。两个脚本均可传 `-Targets arm64-v8a` 只打包 ARM64。可选 `-KleidiAI` 使用原 App 的 ARM 指令集优化，要求目标支持 dotprod、FP16、i8mm 和 BF16，未验证的设备请使用默认配置。x86_64 的鸿蒙音频包使用 AVX2。使用 `-CacheRoot` 可指定原生依赖缓存。
 
 在模块的 oh-package.json5 加入依赖 `"offline-interpreter-engine": "file:./libs/offline-interpreter.har"`，移除重复的 .so 引用。使用 `import { Microphone, PcmInterpreter } from 'offline-interpreter-engine'`。麦克风模式需声明并申请 ohos.permission.MICROPHONE。参见[示例页面](../harmony/sample/entry/src/main/ets/pages/Index.ets)。未配置签名时构建产生未签名 HAP。
+
+## 打包本地候选版
+
+先在干净的引擎仓库内用同一提交构建上述 AAR、通用 HAR、两个未签名示例以及双端 ARM64 原生程序。Android 构建时的 `--out` 与下方的 `--native` 都指向 `out`。桌面上另有旧版产物时，先在新检出目录重新构建。工具可核对样例与库的内容一致，无法从已有二进制反推编译时的源码版本。
+
+~~~powershell
+$ohos = "$env:DEVECO_SDK_HOME/default/openharmony/native"
+python -B tools/build.py ohos --sdk $ohos --llama out/llama --out out --abi arm64-v8a
+python -B tools/package_preview.py --ndk $ndk --ohos $ohos --native out --output out/delivery --archives
+python -B tools/audit_preview.py out/delivery/offline-interpreter-engine-v0.1.0-alpha.zip
+python -B tools/audit_preview.py --samples out/delivery/offline-interpreter-samples-v0.1.0-alpha.zip
+~~~
+
+输出目录必须尚未创建。`--archives` 生成引擎 ZIP、由该 ZIP 提取的通用示例 ZIP、两个同名的 `.sha256` 文件。两个压缩包均通过清单和嵌套文件检查后才放到目标目录。省略 `--archives` 可得到原来的展开目录。使用同一组输入文件时，外层 ZIP 文件顺序、时间和权限固定。完整重编译还会受工具链及内层产物影响。
+
+另有优化版时，在打包命令中同时提供 `--kleidi-har` 和 `--kleidi-hap`，指定单独构建的 ARM64 HAR 及使用它的 HAP。后者只用于比对。保留根目录通用版及对应示例。二进制分发范围、模型来源和真机验收仍须单独核对，见[第三方清单](../THIRD_PARTY_NOTICES.md)及[验证记录](validation.md)。
 
 ## 用示例核对音频行为
 
