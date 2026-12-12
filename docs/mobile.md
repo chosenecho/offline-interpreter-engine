@@ -175,3 +175,27 @@ python tools/score_replay.py --metrics-dir out/android-reports/run-1 --fixtures-
 ~~~
 
 每端默认重复 3 次。每次运行使用新的报告目录，按 run-1 到 run-3 分别评分。脚本的设备传输流程已用模拟命令测试，完整真机运行待验证。该 CLI 不会打开麦克风或扬声器。另在示例应用验证真实音频，按[验收记录](validation.md)测量首音、声纹与稳定性。
+
+### 声纹过滤对照测试
+
+仅用可公开的合成样本。用 `tools/generate_fixtures.py` 生成两个 PCM 和对应标注。先校验含 TTS 的完整模型，沿用 README 的 Linux 运行库路径。每次启动独立进程，用单人样本的前 5 秒注册 A，按实时速度送入双人对话，目标语言为中文。每组唯一变化是是否过滤本人。
+
+~~~sh
+mkdir out/speaker
+for i in 1 2 3; do
+  for mode in off on; do
+    out/host/test_replay_sdk out/models out/fixtures/02_two_speaker_dialog.pcm \
+      --speaker out/fixtures/01_single_speaker_talk.pcm "$mode" "out/speaker/$i-$mode.json" || exit 1
+  done
+done
+python3 tools/score_speaker.py out/fixtures/02_two_speaker_dialog.ref.json \
+  --pair out/speaker/1-off.json out/speaker/1-on.json \
+  --pair out/speaker/2-off.json out/speaker/2-on.json \
+  --pair out/speaker/3-off.json out/speaker/3-on.json >out/speaker/summary.json
+~~~
+
+允许从临时目录执行程序的测试设备可在上面的 `device_replay.py` 命令中增加 `--speaker`，指定新报告目录。按单人注册样本、双人对话的顺序传入两个 PCM，保留双人样本旁的同名 `.ref.json`。脚本自动要求 TTS 模型，默认执行三对测试并生成 `speaker.json`。部分鸿蒙手机禁止执行临时文件，遇到退出码 126 时此项为未测。原生测试 HAP 的四组无模型测试不覆盖这条路径。
+
+原始报告含字幕，供本地核查。汇总只保留参考角色、句尾、字幕编号、回调时刻、采样点数和统计值。按归一化原文逐词对齐，不依赖引擎预测的角色。关闭过滤时检查所有卡片，开启时检查 A 没有任何 PCM 回调、B 每张卡都有绝对幅值超过 327 的 PCM16 包。完全漏发和部分漏发分开计数。跨句合并卡不计入逐句延迟，开启过滤后遇到这种卡、原文不匹配或未知音频编号均拒绝评分。评分脚本退出码 0 表示回调检查通过，1 表示回调异常，2 表示无法评分。
+
+`firstSignalDeltaMs` 从标注句尾算到包含信号的第一个回调到达时刻，多卡取最早值。分位数按升序向上取整，提前到达保留负值。该值不含实际设备出声测量，不能证明播报内容、完整性或耳机路由正确。

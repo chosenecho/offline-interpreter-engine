@@ -2,6 +2,11 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 10
+
+- Avoid skipping an encoder block after a reset with substantial retained audio. Replay metrics now include the retained duration in `carryMs`. HarmonyOS device retesting is pending.
+- Test the public PCM interface with an enrolled synthetic voice. Compare filter-off and filter-on callbacks against labelled dialogue, including partial delivery and ambiguous boundaries. No physical playback is involved.
+
 ### Local revision 9
 
 - Embed platform-specific notices and the MIT license in AAR and HAR files. Check the copies in the consuming APK and HAP during packaging.
