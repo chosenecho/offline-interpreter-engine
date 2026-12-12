@@ -2,6 +2,11 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 11
+
+- Release a repeated long English sentence when subsequent speech has crossed another sentence boundary. Preserve the revisable words for the next update. Device testing is pending.
+- Export a separate source ZIP with Git and Python. Verify it against committed blobs, and include the identical archive in the local SDK delivery.
+
 ### Local revision 10
 
 - Avoid skipping an encoder block after a reset with substantial retained audio. Replay metrics now include the retained duration in `carryMs`. HarmonyOS device retesting is pending.

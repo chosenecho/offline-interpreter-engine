@@ -8,9 +8,15 @@
 
 用[声纹过滤对照测试](docs/mobile.md#声纹过滤对照测试)核对有标注的双人对话。工具按参考句检查合成音频回调，无需打开麦克风或扬声器。
 
+## 单独获取源码
+
+独立源码 ZIP 包含引擎、两端接入代码、模型清单、示例、测试和依赖声明。解压前请用可信渠道取得的 SHA-256 核对文件。包中不含编译好的运行库、签名材料、音频或模型权重。自研代码使用 MIT 许可证，第三方内容见[依赖声明](THIRD_PARTY_NOTICES.md)。
+
+维护者可以在干净的 Git 仓库中执行 `python -B tools/package_source.py --output out/source-release`，无需手机或移动端 SDK。用 `python -B tools/package_source.py --verify 源码包.zip` 对照当前提交检查归档内的提交号、文件清单及每个文件的内容。只需编译时，解压后进入 `offline-interpreter-engine` 目录即可。
+
 ## 直接接入 SDK
 
-已取得独立示例 ZIP 时，可在本仓库执行 `python -B tools/audit_preview.py --samples 示例包.zip`，然后解压并按包内 README.md 构建。维护者可从同一提交[生成引擎包和独立示例包](docs/mobile.md#打包本地候选版)。
+已取得独立示例 ZIP 时，可在本仓库执行 `python -B tools/audit_preview.py --samples 示例包.zip`，然后解压并按包内 README.md 构建。维护者可从同一提交[生成源码包、引擎包和独立示例包](docs/mobile.md#打包本地候选版)。
 
 已有本地预览包时，运行 `python -B tools/prepare_samples.py 预览包.zip out/consumers`。生成的 [Android 和鸿蒙示例](docs/mobile.md#从预览包生成独立工程)只引用包内 AAR 和 HAR，编译无需引擎源码或模型。实际听译需另行准备模型。
 

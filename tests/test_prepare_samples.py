@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from audit_preview import verify_archive, verify_directory
 from package_preview import write_archive, write_delivery
+from package_source import SOURCE
 from prepare_samples import AAR, HAR, PREFIX, prepare
 
 
@@ -30,6 +31,11 @@ def make_preview(path, tamper=False):
     with zipfile.ZipFile(data, "w") as z:
         z.writestr("AndroidManifest.xml", b"test")
     files[AAR] = data.getvalue()
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as z:
+        z.comment = files["REVISION"].strip()
+        z.writestr("offline-interpreter-engine/LICENSE", files["LICENSE"])
+    files["source.zip"] = data.getvalue()
     for variant in ("", "kleidiai/"):
         data = io.BytesIO()
         with tarfile.open(fileobj=data, mode="w") as t:
@@ -54,7 +60,10 @@ class SampleProjectTest(unittest.TestCase):
                 src.extractall(root)
             stage, delivery = root / PREFIX, root / "delivery"
             write_delivery(stage, delivery)
-            self.assertEqual(len(list(delivery.iterdir())), 4)
+            self.assertEqual(len(list(delivery.iterdir())), 6)
+            self.assertEqual((delivery / SOURCE).read_bytes(), inputs["source.zip"])
+            self.assertEqual((delivery / (SOURCE + ".sha256")).read_text(),
+                             f"{hashlib.sha256(inputs['source.zip']).hexdigest()}  {SOURCE}\n")
             for samples, filename in ((False, "offline-interpreter-engine-v0.1.0-alpha.zip"),
                                       (True, "offline-interpreter-samples-v0.1.0-alpha.zip")):
                 path = delivery / filename

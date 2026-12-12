@@ -97,7 +97,9 @@ python -B tools/audit_preview.py out/delivery/offline-interpreter-engine-v0.1.0-
 python -B tools/audit_preview.py --samples out/delivery/offline-interpreter-samples-v0.1.0-alpha.zip
 ~~~
 
-输出目录必须尚未创建。`--archives` 生成引擎 ZIP、由该 ZIP 提取的通用示例 ZIP、两个同名的 `.sha256` 文件。两个压缩包均通过清单和嵌套文件检查后才放到目标目录。省略 `--archives` 可得到原来的展开目录。使用同一组输入文件时，外层 ZIP 文件顺序、时间和权限固定。完整重编译还会受工具链及内层产物影响。
+输出目录必须尚未创建。`--archives` 生成独立源码、引擎 SDK 和通用示例三个 ZIP，各有同名的 `.sha256` 文件。源码 ZIP 与 SDK 内的 `source.zip` 逐字节相同，按归档中的提交号与 Git 树逐文件比对。示例从已经封装的 SDK 提取。省略 `--archives` 可得到原来的展开目录。使用同一组输入文件时，外层 ZIP 文件顺序、时间和权限固定。完整重编译还会受工具链及内层产物影响。
+
+只需导出源码时运行 `python -B tools/package_source.py --output out/source-release`。在对应提交运行 `python -B tools/package_source.py --verify out/source-release/offline-interpreter-engine-source-v0.1.0-alpha.zip`。这项核对只覆盖本次提交的文件，公开仓库之前还要审查历史和上游许可。
 
 另有优化版时，在打包命令中同时提供 `--kleidi-har` 和 `--kleidi-hap`，指定单独构建的 ARM64 HAR 及使用它的 HAP。后者只用于比对。保留根目录通用版及对应示例。二进制分发范围、模型来源和真机验收仍须单独核对，见[第三方清单](../THIRD_PARTY_NOTICES.md)及[验证记录](validation.md)。
 

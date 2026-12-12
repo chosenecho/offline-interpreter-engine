@@ -14,11 +14,10 @@ import zipfile
 from build import ROOT, TARGETS, check_elf
 from audit_preview import verify_archive, verify_directory
 from prepare_samples import prepare
+from package_source import NAME, SOURCE, VERSION, clean_head, export, write_checksum
 import mobile_notices
 
 ABI = "arm64-v8a"
-VERSION = "0.1.0-alpha"
-NAME = "offline-interpreter-engine"
 ANDROID = ROOT / "android/build/packages" / ABI
 AAR = ANDROID / f"{NAME}-{VERSION}.aar"
 APK = ANDROID / "sample-release-unsigned.apk"
@@ -28,10 +27,6 @@ SYSTEM_LIBS = {
     "android": {"libc.so", "libm.so", "libdl.so", "liblog.so"},
     "ohos": {"libc.so", "libace_napi.z.so", "libohaudio.so"},
 }
-
-
-def git(*args):
-    return subprocess.check_output(["git", "-C", ROOT, *args]).decode().strip()
 
 
 def verify_runtime_lock(lock, sdk, notices, pin, ndk, ohos):
@@ -125,7 +120,7 @@ def digest(path):
     return h.hexdigest()
 
 
-def assemble(args, stage):
+def assemble(args, stage, revision):
     readelf = args.ohos / "llvm/bin/llvm-readelf.exe"
     for platform, sdk_root, files in (("android", args.ndk, (AAR, APK)),
                                       ("ohos", args.ohos, (HAR, HAP, args.kleidi_har, args.kleidi_hap))):
@@ -140,11 +135,8 @@ def assemble(args, stage):
         folder = stage / "kleidiai"
         folder.mkdir()
         shutil.copyfile(args.kleidi_har, folder / HAR.name)
-    # git archive honors the developer's CRLF conversion settings, even for
-    # locked notice files. Keep the repository's bytes on every host.
-    git("-c", "core.autocrlf=false", "archive", "--format=zip", f"--prefix={NAME}/",
-        "-o", stage / "source.zip", "HEAD")
-    (stage / "REVISION").write_text(git("rev-parse", "HEAD") + "\n", encoding="ascii")
+    export(stage / "source.zip", revision)
+    (stage / "REVISION").write_text(revision + "\n", encoding="ascii")
     for file in (AAR, HAR, ROOT / "LICENSE"):
         shutil.copy2(file, stage)
     with zipfile.ZipFile(stage / "source.zip") as archive:
@@ -232,6 +224,9 @@ def write_delivery(stage, delivery):
     delivery.mkdir()
     engine = delivery / f"{NAME}-v{VERSION}.zip"
     write_archive(stage, engine)
+    with zipfile.ZipFile(engine) as sdk:
+        (delivery / SOURCE).write_bytes(sdk.read(f"v{VERSION}/source.zip"))
+    write_checksum(delivery / SOURCE)
     # Generate consumers from the sealed archive, never from the working tree.
     consumers = stage.parent / "consumers"
     prepare(engine, consumers)
@@ -241,14 +236,13 @@ def write_delivery(stage, delivery):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archives", action="store_true",
-                        help="Emit verified SDK and consumer ZIPs and SHA-256 files instead of an unpacked tree")
+                        help="Emit verified source, SDK and sample ZIPs with SHA-256 files")
     parser.add_argument("--kleidi-har", type=Path, help="Optional ARM64 KleidiAI HAR")
     parser.add_argument("--kleidi-hap", type=Path, help="Matching application for verification only")
     for name in ("ndk", "ohos", "native", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()
-    if Path(git("rev-parse", "--show-toplevel")).resolve() != ROOT or git("status", "--porcelain"):
-        parser.error("Run from a clean standalone engine checkout")
+    revision = clean_head()
     output = args.output.resolve()
     if output.exists():
         parser.error("Choose a new output directory")
@@ -256,7 +250,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         stage = Path(tmp) / "preview"
         stage.mkdir()
-        assemble(args, stage)
+        assemble(args, stage, revision)
         if args.archives:
             delivery = Path(tmp) / "delivery"
             write_delivery(stage, delivery)

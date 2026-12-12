@@ -6,9 +6,15 @@ An offline speech interpreter for HarmonyOS and Android. A C++17 session handles
 
 **0.1.0-alpha is under development.** The local preview includes a separate [HarmonyOS test project generator](docs/mobile.md#鸿蒙签名测试应用). Four native suites passed on one HarmonyOS phone. The original app also played translated speech over Bluetooth. Android hardware, routing changes, sustained operation and distribution checks remain open. See the [device results and latency limits](docs/validation.md).
 
+## Get the source
+
+The source ZIP contains the complete committed tree, including both mobile integrations, the model manifest, tests and notices. It contains no compiled runtimes, credentials, audio or model weights. Check its SHA-256 against a trusted copy before extracting. The original code is MIT licensed. The [third-party inventory](THIRD_PARTY_NOTICES.md) identifies upstream components.
+
+From a clean Git checkout, run `python3 -B tools/package_source.py --output out/source-release` to export the tree without mobile toolchains. Use `python3 -B tools/package_source.py --verify path/to/source.zip` in a checkout at the release commit to compare the ZIP comment and every file with Git. For a local build, extract the source ZIP and follow the host instructions below.
+
 ## Try a packaged SDK
 
-Maintainers can [package both archives](docs/mobile.md#打包本地候选版) with `tools/package_preview.py --archives` after building both platforms. Check the engine ZIP with `python -B tools/audit_preview.py engine.zip` and the separate sample ZIP with `python -B tools/audit_preview.py --samples samples.zip`. Compare their SHA-256 values with a trusted copy before use.
+Maintainers can [package the source, SDK and consumer projects](docs/mobile.md#打包本地候选版) with `tools/package_preview.py --archives` after building both platforms. Check the engine ZIP with `python -B tools/audit_preview.py engine.zip` and the separate sample ZIP with `python -B tools/audit_preview.py --samples samples.zip`. Compare their SHA-256 values with a trusted copy before use.
 
 With a trusted local preview ZIP, run `python -B tools/prepare_samples.py path/to/preview.zip out/consumers`. The [consumer projects](docs/mobile.md#从预览包生成独立工程) use the packaged AAR and HAR directly. No native checkout or model files are needed for compilation. See the [model guide](models/README.md) before running inference.
 
