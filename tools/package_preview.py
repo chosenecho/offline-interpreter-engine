@@ -133,7 +133,10 @@ def assemble(args, stage):
         folder = stage / "kleidiai"
         folder.mkdir()
         shutil.copyfile(args.kleidi_har, folder / HAR.name)
-    git("archive", "--format=zip", f"--prefix={NAME}/", "-o", stage / "source.zip", "HEAD")
+    # git archive honors the developer's CRLF conversion settings, even for
+    # locked notice files. Keep the repository's bytes on every host.
+    git("-c", "core.autocrlf=false", "archive", "--format=zip", f"--prefix={NAME}/",
+        "-o", stage / "source.zip", "HEAD")
     (stage / "REVISION").write_text(git("rev-parse", "HEAD") + "\n", encoding="ascii")
     for file in (AAR, HAR, ROOT / "LICENSE"):
         shutil.copy2(file, stage)
