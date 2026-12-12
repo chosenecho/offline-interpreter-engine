@@ -36,6 +36,14 @@ export class Microphone {
 
   private speak: boolean = false;
 
+  enrollPcm(samples: Float32Array): Promise<boolean> {
+    return nativeAi.coreSessionEnrollPcmAsync(this.handle, samples);
+  }
+
+  cancelPendingCapture(): void {
+    nativeAi.coreSessionCancelPendingCapture(this.handle);
+  }
+
   async enroll(): Promise<boolean> {
     const result = await nativeAi.coreSessionEnrollVoiceprintAsync(this.handle, 5000,
       (_progress: number, _rms: number): void => {});

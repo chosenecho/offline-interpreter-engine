@@ -123,7 +123,8 @@ bool prop_bool(napi_env e, napi_value o, const char* k, bool def = false) {
 
 // OpenHarmony arkui_napi quirk: napi_get_typedarray_info's length may report byte_length instead of element count.
 template <typename ElemT>
-bool read_typedarray(napi_env e, napi_value val, napi_typedarray_type expected, std::vector<ElemT>& out) {
+bool read_typedarray(napi_env e, napi_value val, napi_typedarray_type expected, std::vector<ElemT>& out,
+                     size_t limit = SIZE_MAX) {
     napi_typedarray_type type;
     size_t raw_len = 0, byte_off = 0;
     void* raw = nullptr;
@@ -142,7 +143,7 @@ bool read_typedarray(napi_env e, napi_value val, napi_typedarray_type expected, 
     if (ab && napi_get_arraybuffer_info(e, ab, &ab_data, &ab_bytes) == napi_ok && ab_bytes > byte_off) {
         elem_count = std::min(elem_count, (ab_bytes - byte_off) / sizeof(ElemT));
     }
-    if (elem_count == 0) return false;
+    if (elem_count == 0 || elem_count > limit) return false;
     out.assign(static_cast<const ElemT*>(raw), static_cast<const ElemT*>(raw) + elem_count);
     return true;
 }
@@ -258,20 +259,23 @@ napi_value CoreSessionCreate(napi_env e, napi_callback_info info) {
     size_t argc = 1; napi_value args[1] = {nullptr};
     napi_get_cb_info(e, info, &argc, args, nullptr, nullptr);
     auto box = std::make_shared<CoreSessionBox>();
-    box->session = std::make_shared<offline_ai::CoreSession>(
-        std::make_shared<ohos_audio::OhosAudioInputAdapter>(),
-        std::make_shared<ohos_audio::OhosAudioOutputAdapter>(),
-        &InferenceScheduler::instance());
     if (argc >= 1) box->event_tsfn = make_tsfn(e, args[0], "CoreSessionEvent", call_js_session_event_cb);
     std::weak_ptr<CoreSessionBox> weak = box;
-    box->session->set_event_callback([weak](const offline_ai::SessionEvent& ev) {
+    auto enqueue = [weak](const offline_ai::SessionEvent& ev) {
         auto locked = weak.lock();
         if (!locked) return;
         std::lock_guard<std::mutex> lk(locked->tsfn_mu);
         if (locked->released || !locked->event_tsfn) return;
         auto* cp = new offline_ai::SessionEvent(ev);
         if (napi_call_threadsafe_function(locked->event_tsfn, cp, napi_tsfn_nonblocking) != napi_ok) delete cp;
-    });
+    };
+    box->session = std::make_shared<offline_ai::CoreSession>(
+        std::make_shared<ohos_audio::OhosAudioInputAdapter>(),
+        std::make_shared<ohos_audio::OhosAudioOutputAdapter>([enqueue]() {
+            enqueue({"outputMuted", "true"});
+        }),
+        &InferenceScheduler::instance());
+    box->session->set_event_callback(enqueue);
     napi_value out = nullptr;
     napi_create_int64(e, g_sessions.insert(std::move(box)), &out);
     return out;
@@ -482,6 +486,21 @@ napi_value CoreSessionCancelPlayback(napi_env e, napi_callback_info info) {
     return js_undef(e);
 }
 
+napi_value CoreSessionEnrollPcmAsync(napi_env e, napi_callback_info info) {
+    napi_value a[2] = {nullptr}; size_t n = 0;
+    auto box = g_sessions.get(read_handle(e, info, 2, a, n));
+    std::vector<float> clip;
+    if (n >= 2) read_typedarray<float>(e, a[1], napi_float32_array, clip, 16000 * 30);
+    return submit_scheduled<bool>(e, InferenceScheduler::Lane::Io, InferenceScheduler::Priority::High,
+        "CoreEnrollPcm", nullptr,
+        [box, clip = std::move(clip)](const InferenceScheduler::TaskContext& ctx, napi_threadsafe_function) {
+            if (ctx.cancelled || !box || !box->session || box->session->is_running() || clip.size() < 16000)
+                return false;
+            for (float v : clip) if (!std::isfinite(v) || std::abs(v) > 1.f) return false;
+            return box->session->enroll_voiceprint_pcm(clip.data(), clip.size()).ok;
+        }, js_bool);
+}
+
 napi_value CoreSessionEnrollVoiceprintAsync(napi_env e, napi_callback_info info) {
     napi_value a[3] = {nullptr}; size_t n = 0; int32_t dur = 7000;
     auto box = g_sessions.get(read_handle(e, info, 3, a, n));
@@ -647,6 +666,7 @@ napi_value InitModule(napi_env env, napi_value exports) {
         NAPI_FN("coreSessionPreviewVoiceAsync", CoreSessionPreviewVoiceAsync),
         NAPI_FN("coreSessionCancelPlayback", CoreSessionCancelPlayback),
         NAPI_FN("coreSessionEnrollVoiceprintAsync", CoreSessionEnrollVoiceprintAsync),
+        NAPI_FN("coreSessionEnrollPcmAsync", CoreSessionEnrollPcmAsync),
         NAPI_FN("coreSessionRenameSpeaker", CoreSessionRenameSpeaker),
         NAPI_FN("coreSessionMergeSpeakers", CoreSessionMergeSpeakers),
         NAPI_FN("coreSessionLoadRecords", CoreSessionLoadRecords),

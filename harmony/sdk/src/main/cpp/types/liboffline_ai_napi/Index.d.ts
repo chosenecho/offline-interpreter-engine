@@ -52,6 +52,7 @@ export const coreSessionWaitIdleAsync: (handle: number) => Promise<void>;
 export const coreSessionReplayTextAsync: (handle: number, text: string, targetLang: string, recordId: number) => Promise<boolean>;
 export const coreSessionPreviewVoiceAsync: (handle: number, speakerKey: string, sampleLang: string, sampleText: string) => Promise<boolean>;
 export const coreSessionCancelPlayback: (handle: number) => void;
+export const coreSessionEnrollPcmAsync: (handle: number, samples: Float32Array) => Promise<boolean>;
 export const coreSessionEnrollVoiceprintAsync: (handle: number, durationMs: number, onProgress: (progress: number, rms: number) => void) => Promise<NativeEnrollResult>;
 export const coreSessionRenameSpeaker: (handle: number, speakerId: string, newName: string) => boolean;
 export const coreSessionMergeSpeakers: (handle: number, fromId: string, intoId: string) => boolean;

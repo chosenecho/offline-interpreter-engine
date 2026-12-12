@@ -2,6 +2,13 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 6
+
+- Fixed a recursive lock and unreleased renderers during interrupted HarmonyOS playback. Report muted output to the host and bound stalled buffer drains.
+- Added a host-side renderer simulation for route loss, stale callbacks, interruptions and recovery.
+- Both mobile samples can now choose English or Chinese, enroll an optional in-memory speaker profile from a local PCM file, show the speaker ID, and pause or resume microphone sessions.
+- Android checks for cancelled startup after loading models and discards blocks held across a pause.
+
 ### Local revision 5
 
 - Keep a confirmed sentence boundary when a phrase ending at a quiet gap is repeated with a revised comma. Adjust partial recognition timing and limit redundant re-encoding of overlapping audio.

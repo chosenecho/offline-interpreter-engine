@@ -22,7 +22,17 @@ class Interpreter(private val listener: Listener) : AutoCloseable {
     private fun onNativeEvent(type: String, data: ByteArray) = listener.onEvent(type, data.decodeToString())
     private fun onNativeAudio(id: Long, hz: Int, pcm: ShortArray) = listener.onAudio(id, hz, pcm)
 
-    private fun result(code: Int) = check(code == 0) { "Offline Interpreter error $code" }
+    class Failure(val code: Int) : IllegalStateException(when (code) {
+        1 -> "Invalid audio samples or interpreter configuration"
+        2 -> "Operation unavailable in the current session state"
+        3 -> "Cannot load local models. Check the model directory and manifest checksums."
+        4 -> "Speaker enrollment failed. Use clear speech from one person."
+        else -> "Offline Interpreter internal error ($code)"
+    })
+
+    private fun result(code: Int) {
+        if (code != 0) throw Failure(code)
+    }
 
     @Synchronized fun load(directory: String, tts: Boolean = true) =
         result(control(handle, 0, directory.encodeToByteArray(), tts))

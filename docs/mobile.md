@@ -50,6 +50,23 @@ try { devecocli build } finally { Pop-Location }
 
 在模块的 oh-package.json5 加入依赖 `"offline-interpreter-engine": "file:./libs/offline-interpreter.har"`，移除重复的 .so 引用。使用 `import { Microphone, PcmInterpreter } from 'offline-interpreter-engine'`。麦克风模式需声明并申请 ohos.permission.MICROPHONE。参见[示例页面](../harmony/sample/entry/src/main/ets/pages/Index.ets)。未配置签名时构建产生未签名 HAP。
 
+## 用示例核对音频行为
+
+两端示例默认译成中文。选定目标语言后再启动，反向测试请选英语并提供中文输入。每张字幕显示说话人标识、原文和译文。
+
+| 操作 | 预期行为 |
+| --- | --- |
+| 外部 PCM 回放 | 读取私有目录 `files/input.pcm`，按 40 毫秒送入 16 kHz 单声道小端 PCM16。回调统计合成采样点，不请求麦克风权限，不自动播放 |
+| 本人过滤 | 默认关闭。开启前在同一目录准备 1 至 30 秒的 `self.pcm`，格式与输入相同，只含经授权的本人语音。SDK 在内存注册，示例不会录制或保存一份副本。宿主负责清理自己的输入文件 |
+| 麦克风听译 | 授权后启动。切换暂停和恢复，检查暂停前的音频不会继续播出。拒绝权限后应可继续用外部 PCM |
+| 仅字幕 | 需要麦克风权限，可以不提供 TTS 模型。没有播报和声卡输出 |
+| 耳机断连或播放中断 | 检查 `outputMuted` 提示与字幕，监听手机是否外放。Android 需要重新启动听译。鸿蒙下次创建播放流时重新检查媒体输出 |
+| 切后台 | 示例停止当前任务，返回后手动启动新会话。验证停止期间没有旧字幕和播报 |
+
+鸿蒙 `Microphone.enrollPcm(samples)` 接收归一化浮点样本，在 `load` 成功后、`start` 之前等待其返回。Android 把相同样本传给 `Microphone.start` 的 `voiceprint` 参数。Android 的五参数重载还接收 `stillRequested`，模型加载后、启动采集前会复核请求是否仍有效。
+
+遇到鸿蒙重播无声时，查看本应用 `OhosAudio` 日志中的 `output muted` 原因。若为 `no_private_route`，请检查耳机是否已选作媒体输出。仅有通话路由、扬声器或同时包含公开输出的组合均会拒绝播放。`route_changed`、`interrupted` 和 `renderer_stalled` 分别表示路由变化、系统强制中断和等待写入时连续 3 秒无进展。日志不包含语音、译文或设备名称。合成成功不代表听到了声音。
+
 ## 设备验证
 
 分别使用 tools/build.py 的 Android 或鸿蒙目标生成测试程序。鸿蒙目标的 `--sdk` 指向 DevEco Studio 下的 `sdk/default/openharmony/native`。下面仅执行无需模型的原生测试，设备必须已授权调试并允许在临时目录执行程序。

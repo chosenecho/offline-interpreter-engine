@@ -14,11 +14,14 @@ import kotlin.concurrent.thread
 class Microphone(context: Context, private val event: (String, String) -> Unit) : AutoCloseable {
     private val app = context.applicationContext
     private val manager = app.getSystemService(AudioManager::class.java)
-    private val queue = ArrayBlockingQueue<ShortArray>(32)
+    private data class AudioBlock(val epoch: Long, val pcm: ShortArray)
+    private val queue = ArrayBlockingQueue<AudioBlock>(32)
+    @Volatile private var epoch = 0L
     private val interpreter = Interpreter(object : Interpreter.Listener {
         override fun onEvent(type: String, json: String) = event(type, json)
         override fun onAudio(subtitleId: Long, sampleRate: Int, pcm: ShortArray) {
-            if (playing && !paused && sampleRate == 16000 && !queue.offer(pcm)) event("backpressure", "true")
+            val block = AudioBlock(epoch, pcm)
+            if (playing && !paused && sampleRate == 16000 && !queue.offer(block)) event("backpressure", "true")
         }
     })
     @Volatile private var active = false
@@ -46,13 +49,13 @@ class Microphone(context: Context, private val event: (String, String) -> Unit) 
         AudioDeviceInfo.TYPE_USB_HEADSET
     )
 
-    private fun muteLocked() {
+    private fun muteLocked(notify: Boolean = true) {
         if (!playing) return
         playing = false
         queue.clear()
         track?.pause()
         track?.flush()
-        event("outputMuted", "true")
+        if (notify) event("outputMuted", "true")
     }
 
     private fun openOutput(): Boolean = synchronized(outputLock) {
@@ -83,12 +86,13 @@ class Microphone(context: Context, private val event: (String, String) -> Unit) 
         playing = true
         playback = thread(name = "oi-playback") {
             while (playing) {
-                val data = queue.poll(50, TimeUnit.MILLISECONDS) ?: continue
+                val block = queue.poll(50, TimeUnit.MILLISECONDS) ?: continue
+                val data = block.pcm
                 var offset = 0
-                while (playing && !paused && offset < data.size) {
-                    val n = synchronized(outputLock) {
+                while (playing && !paused && epoch == block.epoch && offset < data.size) {
+                    val n = synchronized(outputLock) write@{
                         if (!playing) return@thread
-                        if (paused) return@synchronized 0
+                        if (paused || epoch != block.epoch) return@write 0
                         if (output.routedDevice?.id != routeId) {
                             muteLocked()
                             return@thread
@@ -104,14 +108,20 @@ class Microphone(context: Context, private val event: (String, String) -> Unit) 
         true
     }
 
-    @Synchronized fun start(directory: String, target: String = "zh", speak: Boolean = true,
-                            voiceprint: FloatArray? = null) {
+    fun start(directory: String, target: String = "zh", speak: Boolean = true,
+              voiceprint: FloatArray? = null) = start(directory, target, speak, voiceprint) { true }
+
+    /** Recheck the caller's foreground request after blocking model loads and before capture. */
+    @Synchronized fun start(directory: String, target: String, speak: Boolean,
+                            voiceprint: FloatArray?, stillRequested: () -> Boolean) {
         check(!closed && recorder == null)
         check(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED)
         try {
+            check(stillRequested()) { "Capture cancelled" }
             val outputReady = speak && openOutput()
             if (speak && !outputReady) event("outputMuted", "true")
             interpreter.load(directory, outputReady)
+            check(stillRequested()) { "Capture cancelled" }
             if (voiceprint != null) interpreter.enroll(voiceprint)
             val format = AudioFormat.Builder().setSampleRate(16000).setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
                 .setChannelMask(AudioFormat.CHANNEL_IN_MONO).build()
@@ -122,6 +132,7 @@ class Microphone(context: Context, private val event: (String, String) -> Unit) 
                 .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_MIC }
             if (mic != null) input.setPreferredDevice(mic)
             interpreter.start(target, voiceprint != null)
+            check(stillRequested()) { "Capture cancelled" }
             input.startRecording()
             check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             paused = false
@@ -129,11 +140,13 @@ class Microphone(context: Context, private val event: (String, String) -> Unit) 
             capture = thread(name = "oi-capture") {
                 val buf = FloatArray(640)
                 while (active) {
+                    val beforeRead = epoch
                     val n = input.read(buf, 0, buf.size, AudioRecord.READ_BLOCKING)
                     if (!active) break
                     if (n <= 0) { event("captureError", n.toString()); break }
                     synchronized(interpreter) {
-                        if (active && !paused) interpreter.push(if (n == buf.size) buf else buf.copyOf(n))
+                        if (active && !paused && beforeRead == epoch)
+                            interpreter.push(if (n == buf.size) buf else buf.copyOf(n))
                     }
                 }
             }
@@ -148,6 +161,7 @@ class Microphone(context: Context, private val event: (String, String) -> Unit) 
         synchronized(interpreter) {
             if (paused == value) return
             interpreter.pause(value)
+            epoch++
             paused = value
         }
         synchronized(outputLock) {
@@ -163,7 +177,7 @@ class Microphone(context: Context, private val event: (String, String) -> Unit) 
     @Synchronized fun stop() {
         if (closed) return
         active = false
-        synchronized(outputLock) { muteLocked() }
+        synchronized(outputLock) { muteLocked(notify = false) }
         recorder?.let { if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop() }
         capture?.join()
         playback?.join()

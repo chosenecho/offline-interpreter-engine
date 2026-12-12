@@ -27,4 +27,8 @@
 
 Android 使用 `Microphone`，HarmonyOS 使用 HAR 导出的 `Microphone`。宿主负责麦克风授权、前后台策略和生命周期。仅字幕模式禁用 TTS。托管播放检查耳机路由，路由不确定时停止输出。Android 路由丢失后需重新开始会话。上述路由行为仍需真机验证。
 
+当播放无法启动或被路由变化、音频中断等原因取消时，托管适配器通过事件 `outputMuted` 传递 JSON 布尔值 `true`。宿主可以提示检查媒体输出并保留字幕。此事件只描述一次中断，不能用来判断当前耳机是否已连接，也不能作为实际播放成功的证明。鸿蒙手动字幕重播和音色试听走相同的输出检查。
+
+Android 的 `Interpreter.Failure` 继承 `IllegalStateException`，其 `code` 对应 C 接口的 `oi_result`。示例根据错误码给出中文提示，接入时可自行本地化。
+
 外部模式使用 Android `Interpreter` 或 HarmonyOS `PcmInterpreter`。两端示例只统计回调采样数，播放由宿主决定。
