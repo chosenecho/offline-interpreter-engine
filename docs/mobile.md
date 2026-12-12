@@ -2,6 +2,25 @@
 
 在 Windows PowerShell 中从引擎根目录运行。先按 [README](../README.md) 准备锁定的 llama.cpp 检出。使用本地缓存时，可直接指定干净检出目录。模型和录音不随包分发。
 
+## 从预览包生成独立工程
+
+使用可信的引擎 ZIP 和 Python 3.10 以上版本。第七版本地预览包可作为输入，生成工具位于独立仓库。工具校验文件集合和哈希，在新目录写入两个示例工程、SDK、模型准备工具和第三方声明。目标目录已存在时停止。请在构建前核对哈希，构建过程会增加本地文件。
+
+~~~powershell
+python -B tools/prepare_samples.py ./preview.zip out/consumers
+python -B tools/audit_preview.py out/consumers
+gradle -p out/consumers/android :sample:assembleDebug :sample:assembleRelease
+Push-Location out/consumers/harmony
+try {
+    ohpm install
+    devecocli build --modules entry
+} finally { Pop-Location }
+~~~
+
+Android 工程只包含 sample 模块和本地 AAR。依赖已缓存时可加 `--offline`。鸿蒙工程用 `entry/libs/offline-interpreter.har`，默认选择通用版。在支持相关 ARM 扩展的设备上测试优化版，可在生成命令末尾加 `--kleidi` 并指定新的输出目录。要在设备安装鸿蒙示例，请先在本地配置调试签名。
+
+若直接取得已生成的示例 ZIP，解压后从上面的构建命令开始，把路径替换为解压得到的目录。实际运行前阅读包内 README 和模型说明。
+
 ## Android
 
 验证环境使用 NDK 30.0.16248370、SDK Platform 37、Gradle 9.9.3、AGP 9.5.3 和 Android Studio JBR。示例最低 API 31。先将 Gradle 和 Ninja 加入 PATH。以下命令下载运行库并构建 ARM64 版本。

@@ -6,6 +6,10 @@
 
 **当前为 0.1.0-alpha 开发构建。** 首批验收方向是中英听译。鸿蒙手机通过四组原生测试，原应用完成蓝牙耳机实听。Android 真机、断连保护、持续运行和分发核对仍待完成。SDK 不含权重。无需模型可先运行[鸿蒙签名测试应用](docs/mobile.md#鸿蒙签名测试应用)，再查看[真机延迟与限制](docs/validation.md)。
 
+## 直接接入 SDK
+
+已有本地预览包时，运行 `python -B tools/prepare_samples.py 预览包.zip out/consumers`。生成的 [Android 和鸿蒙示例](docs/mobile.md#从预览包生成独立工程)只引用包内 AAR 和 HAR，编译无需引擎源码或模型。实际听译需另行准备模型。
+
 ## 从源码开始
 
 1. 在引擎根目录按 [构建命令](README.md#build-a-replay-client)拉取并锁定 llama.cpp。原应用仓库中的引擎根目录为 `native-core/`。

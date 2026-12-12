@@ -6,6 +6,10 @@ An offline speech interpreter for HarmonyOS and Android. A C++17 session handles
 
 **0.1.0-alpha is under development.** The local preview includes a separate [HarmonyOS test project generator](docs/mobile.md#鸿蒙签名测试应用). Four native suites passed on one HarmonyOS phone. The original app also played translated speech over Bluetooth. Android hardware, routing changes, sustained operation and distribution checks remain open. See the [device results and latency limits](docs/validation.md).
 
+## Try a packaged SDK
+
+With a trusted local preview ZIP, run `python -B tools/prepare_samples.py path/to/preview.zip out/consumers`. The [consumer projects](docs/mobile.md#从预览包生成独立工程) use the packaged AAR and HAR directly. No native checkout or model files are needed for compilation. See the [model guide](models/README.md) before running inference.
+
 ## Build a replay client
 
 Use Linux or WSL, CMake 3.20+, Ninja, Git, Python 3.10+ and a C++17 compiler. Run from the engine root. The build checks the pinned, clean llama.cpp checkout. Place build directories outside it.
