@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "offline_ai/audio_dsp.h"
 #include "offline_ai/core_session.h"
 #include "offline_ai/sentence_committer.h"
 #include "offline_ai/speaker_clusterer.h"
@@ -333,6 +334,23 @@ void test_campp_sliding_window_and_sentence_split() {
 void test_sentence_committer_guards_and_soft_reset() {
     // Pauses may confirm a phrase even if the next update changes its period to a comma.
     const std::string phrase = "Our experiment showed a real improvement in daily performance";
+    // A 1.72 s partial ends one 40 ms frame after the last measured pause.
+    const size_t pending = 27520, probe = 26880;
+    assert(recent_quiet_probe_16k(pending, 0, probe));
+    assert(!recent_quiet_probe_16k(pending + 1, 0, probe));
+    assert(!recent_quiet_probe_16k(pending, 0, 0));
+    assert(!recent_quiet_probe_16k(pending, 0, pending + 1));
+    assert(!recent_quiet_probe_16k(pending, 320, probe));
+    for (const size_t mark : {size_t(0), probe - 1, probe}) {
+        SentenceCommitter delayed;
+        delayed.on_partial(phrase + ".", 8.74, recent_quiet_probe_16k(pending, 0, mark));
+        const auto next = delayed.on_partial(phrase + ", according to Doctor Smith.", 10.02);
+        assert(next.committed.size() == (mark == probe ? 1u : 0u));
+        if (mark == probe) {
+            assert(next.committed.front().text == phrase + ".");
+            assert(next.uncommitted_text == "according to Doctor Smith.");
+        }
+    }
     SentenceCommitter quiet;
     assert(quiet.on_partial(phrase + ".", 4.2, true).committed.empty());
     const auto resumed = quiet.on_partial(phrase + ", according to the latest figures.", 5.7);
@@ -466,6 +484,18 @@ void test_sentence_committer_guards_and_soft_reset() {
     assert(rf.committed[0].sentence_idx == 2);
     assert(rf.committed[0].text == "Next we scale up fast.");
     assert(std::abs(rf.committed[0].end_sec - 13.0) < 0.01);
+
+    SentenceCommitter label;
+    label.rebase_after_soft_reset(11.4, "That is great news.");
+    assert(label.extract_live_preview_tail("News: Did we fix it?") == "Did we fix it?");
+    assert(label.extract_live_preview_tail("Local news: Did we fix it?") == "Local news: Did we fix it?");
+    assert(label.extract_live_preview_tail("News:feed") == "News:feed");
+    assert(label.extract_live_preview_tail("News:") == "News:");
+    const auto after_label = label.flush_final("News: Did we fix it?", 4.0);
+    assert(after_label.committed.size() == 1 && after_label.committed[0].text == "Did we fix it?");
+    SentenceCommitter number;
+    number.rebase_after_soft_reset(2.0, "We chose 2026.");
+    assert(number.extract_live_preview_tail("2026: A summary.") == "2026: A summary.");
 
     SentenceCommitter zh_comm(100);
     zh_comm.rebase_after_soft_reset(9.0, "我们研发了全球最快的芯片。");

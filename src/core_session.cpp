@@ -1276,6 +1276,7 @@ void CoreSession::emit_live_preview_tail(
 void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> live) {
     std::shared_ptr<Qwen3AsrEngine> asr_ref;
     std::vector<float> delta;
+    bool recent_pause = false;
     std::string locked_lang, hotwords_csv;
     int64_t stream_id = 0;
     const int64_t epoch = live->run_epoch, rec_serial = live->record_serial;
@@ -1296,6 +1297,8 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
         if (live->ended || !owns_record_locked(epoch, rec_serial)) return;
         delta = std::move(live->pending_pcm);
         live->pending_pcm.clear();
+        recent_pause = recent_quiet_probe_16k(delta.size(), live->pending_carry_samples,
+                                              live->quiet_at_pending_samples);
         live->quiet_at_pending_samples = 0;
         live->pending_carry_samples = 0;
         live->vad_speech_since_step = false;
@@ -1343,7 +1346,8 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
         const std::string full_clean = utf8::trim(step.full_text);
         std::tie(resolved_lang, lang_basis) = resolve_asr_lang(step.language, full_clean, locked_lang);
         const double audio_sec = step.audio_sec > 0.0 ? step.audio_sec : (static_cast<double>(live->pushed_samples) / kSampleRate);
-        auto upd = live->committer.on_partial(full_clean, audio_sec, has_quiet_tail(delta));
+        const bool quiet_tail = has_quiet_tail(delta);
+        auto upd = live->committer.on_partial(full_clean, audio_sec, quiet_tail || recent_pause);
         if (replay_tel_.active) {
             const auto origin = replay_tel_.origin_wall_ms;
             replay_tel_.partials.push_back({
@@ -1351,7 +1355,8 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
                 live->started_at_ms - origin + samples_to_ms(live->stream_base_sample + live->pushed_samples),
                 t0 - origin, t0 + asr_ms - origin, samples_to_ms(delta.size()), upd.committed.size(),
                 SentenceCommitter::has_internal_sentence_boundary(upd.uncommitted_text),
-                !upd.uncommitted_text.empty() && !SentenceCommitter::is_tail_syntactically_incomplete(upd.uncommitted_text)
+                !upd.uncommitted_text.empty() && !SentenceCommitter::is_tail_syntactically_incomplete(upd.uncommitted_text),
+                quiet_tail, recent_pause
             });
         }
         live->last_live_tail = upd.uncommitted_text;
@@ -2708,7 +2713,9 @@ std::string CoreSession::build_replay_metrics_json(
                  << ",\"startRelMs\":" << p.start_ms << ",\"doneRelMs\":" << p.done_ms
                  << ",\"deltaMs\":" << p.delta_ms << ",\"committed\":" << p.committed
                  << ",\"internalBoundary\":" << (p.internal_boundary ? "true" : "false")
-                 << ",\"completeTail\":" << (p.complete_tail ? "true" : "false") << "}";
+                 << ",\"completeTail\":" << (p.complete_tail ? "true" : "false")
+                 << ",\"quietTail\":" << (p.quiet_tail ? "true" : "false")
+                 << ",\"recentPause\":" << (p.recent_pause ? "true" : "false") << "}";
     }
     std::ostringstream ss;
     ss << "{\"schemaVersion\":2,\"fileName\":" << json_str(file_name) << ",\"targetLang\":" << json_str(target_lang_code)

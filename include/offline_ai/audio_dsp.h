@@ -65,6 +65,14 @@ inline float max_window_rms_20ms(const float* samples, size_t count) {
     return mx;
 }
 
+// A quiet probe can wait for translation while another capture frame arrives.
+// Keep the measured pause as punctuation evidence for at most 40 ms at 16 kHz.
+// This is not a VAD decision: all samples still go into recognition.
+inline bool recent_quiet_probe_16k(size_t pending, size_t carry, size_t quiet_at) {
+    if (carry != 0 || quiet_at < 3200 || quiet_at >= pending) return false;
+    return pending - quiet_at <= 640;
+}
+
 inline size_t highest_energy_window_start(
     const float* samples, size_t count, size_t win, size_t step = 4000, size_t stride = 4
 ) {

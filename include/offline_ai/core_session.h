@@ -238,7 +238,7 @@ private:
             int segment_id;
             int64_t input_end_ms, start_ms, done_ms, delta_ms;
             size_t committed;
-            bool internal_boundary, complete_tail;
+            bool internal_boundary, complete_tail, quiet_tail, recent_pause;
         };
         std::vector<PartialRec> partials;
 

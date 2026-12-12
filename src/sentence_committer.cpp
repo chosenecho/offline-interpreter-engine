@@ -385,14 +385,19 @@ SentenceCommitter::EchoStripResult SentenceCommitter::strip_soft_reset_boundary_
         return skip_ws(text, off);
     };
 
-    struct Cand { size_t pos, bytes, chars; bool is_comma; };
+    struct Cand { size_t pos, bytes, chars; bool weak, colon; };
     std::vector<Cand> cands;
     for (size_t pos = 0, ch = 0; pos < text.size() && ch < 128; ++ch) {
         size_t nb = 0; const uint32_t cp = utf8::peek_cp(text, pos, &nb);
         if (utf8::is_terminal_punct_cp(cp)) {
-            if (!(cp == '.' && is_non_boundary_dot(text, pos, text, pos))) { cands.push_back({pos, nb, ch, false}); break; }
+            if (!(cp == '.' && is_non_boundary_dot(text, pos, text, pos))) { cands.push_back({pos, nb, ch, false, false}); break; }
         } else if ((cp == ',' || cp == 0xFF0C) && cands.size() < 2) {
-            cands.push_back({pos, nb, ch, true});
+            cands.push_back({pos, nb, ch, true, false});
+        } else if (cp == ':' && pos > 0 && cands.size() < 2 && utf8::is_ascii_alpha(text[pos - 1])) {
+            // A reset can turn the last word into a label ("News: Did ...").
+            // Accept only exact suffixes followed by whitespace and more text.
+            const size_t next = skip_ws(text, pos + nb);
+            if (next > pos + nb && next < text.size()) cands.push_back({pos, nb, ch, true, true});
         }
         pos += nb;
     }
@@ -406,7 +411,7 @@ SentenceCommitter::EchoStripResult SentenceCommitter::strip_soft_reset_boundary_
         const size_t off = soft_reset_tail_words_.size() - n;
         for (size_t k = 0; k < n; ++k) if (sp[k].norm != soft_reset_tail_words_[off + k]) { ok = false; break; }
         const bool single_ok = (n == 1) && (sp[0].is_cjk || (sp[0].norm.size() >= 4 && !is_generic_stopword(sp[0].norm)));
-        if (ok && (!it->is_comma || n >= 2 || single_ok)) {
+        if (ok && (!it->weak || n >= 2 || single_ok)) {
             size_t after = skip_pw(it->pos + it->bytes);
             const auto ns = tokenize_with_spans(text.substr(after), 1);
             if (!ns.empty() && ns[0].start == 0 && ns[0].norm == soft_reset_tail_words_.back()) {
@@ -435,7 +440,7 @@ SentenceCommitter::EchoStripResult SentenceCommitter::strip_soft_reset_boundary_
     }
 
     // Rule C: Acoustic-mangled 2-3 lead words ending with distinctive tail token + punct
-    if (!cands.empty() && cands[0].chars <= 28) {
+    if (!cands.empty() && !cands[0].colon && cands[0].chars <= 28) {
         const auto sp = tokenize_with_spans(text.substr(0, cands[0].pos), 4);
         const size_t after = skip_pw(cands[0].pos + cands[0].bytes);
         if (sp.size() >= 2 && sp.size() <= 3 && after < text.size()) {
