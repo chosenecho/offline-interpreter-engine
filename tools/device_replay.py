@@ -10,13 +10,17 @@ import uuid
 from build import check_elf
 from check_models import MANIFEST, check
 from score_speaker import read, score_pairs
+from score_soak import score_file
 
 
 def run_replay(args):
     android = args.platform == "android"
     prefix = [args.tool or ("adb" if android else "hdc"), "-s" if android else "-t", args.serial]
     speaker = getattr(args, "speaker", False)
-    binary = "test_replay_sdk" if speaker else "interpreter_probe"
+    soak = getattr(args, "soak", None)
+    if soak is not None and (speaker or type(soak) is not int or not 1 <= soak <= 86400):
+        raise ValueError("Expected one soak duration between 1 and 86400 seconds")
+    binary = "test_replay_sdk" if speaker or soak else "interpreter_probe"
     probe = args.directory / binary
     check_elf(probe, args.abi)
     check_elf(args.runtime, args.abi)
@@ -27,7 +31,8 @@ def run_replay(args):
         check_elf(cpp, args.abi)
         staging[cpp.name] = cpp
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
-    problems = check(args.models, manifest["files"], args.tts or speaker)
+    tts = bool(args.tts or speaker or soak)
+    problems = check(args.models, manifest["files"], tts)
     if problems:
         raise ValueError("\n".join(problems))
     inputs = {}
@@ -37,6 +42,11 @@ def run_replay(args):
         if path.stem in inputs:
             raise ValueError(f"Duplicate sample: {path.stem}")
         inputs[path.stem] = path
+    if soak:
+        fixture = args.input[0] if len(inputs) == 1 else None
+        if (fixture is None or args.target != "zh" or fixture.suffix != ".pcm" or
+                fixture.stat().st_size < 160000 or fixture.stat().st_size % 2):
+            raise ValueError("Expected --target zh and one 16 kHz mono PCM16 input of at least five seconds")
     if speaker:
         if len(inputs) != 2 or args.target != "zh" or any(p.suffix != ".pcm" for p in args.input):
             raise ValueError("Expected --target zh and two PCM files: enrollment then A/B dialogue")
@@ -47,7 +57,7 @@ def run_replay(args):
                 abs(dialogue.stat().st_size - 32 * ref["durationMs"]) > 32):
             raise ValueError("Check enrollment length and dialogue labels")
     for item in manifest["files"]:
-        if item["required"] or args.tts or speaker:
+        if item["required"] or tts:
             if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*", item["path"]):
                 raise ValueError("Unexpected manifest path")
             staging["models/" + item["path"]] = args.models / item["path"]
@@ -55,13 +65,13 @@ def run_replay(args):
     args.reports.mkdir(parents=True, exist_ok=False)
     remote = "/data/local/tmp/oi-replay-" + uuid.uuid4().hex
 
-    def run(*cmd):
+    def run(*cmd, timeout=args.timeout):
         result = subprocess.run([*prefix, *cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                check=True, timeout=args.timeout)
+                                check=True, timeout=timeout)
         return result.stdout.decode("utf-8", errors="replace").strip()
 
-    def shell(command):
-        result = run("shell", command + "; echo OI_EXIT=$?")
+    def shell(command, timeout=args.timeout):
+        result = run("shell", command + "; echo OI_EXIT=$?", timeout=timeout)
         if not re.search(r"OI_EXIT=0\s*$", result):
             raise RuntimeError(f"Device command failed: {result[-300:]}")
 
@@ -77,6 +87,27 @@ def run_replay(args):
         for index in range(1, args.repeat + 1):
             out = args.reports / f"run-{index}"
             out.mkdir()
+            if soak:
+                print(f"Run {index} / continuous PCM for at least {soak}s", flush=True)
+                name = f"soak-{index}.jsonl"
+                local = out / "soak.jsonl"
+                # Allow one complete extra fixture, model loading and final draining.
+                budget = soak + fixture.stat().st_size // 32000 + 2 + args.timeout
+                try:
+                    shell(f"cd {remote} && LD_LIBRARY_PATH={remote} ./{binary} models "
+                          f"{fixture.name} --soak {soak} {name} >probe.log 2>&1", timeout=budget)
+                except (RuntimeError, subprocess.SubprocessError):
+                    try:
+                        run(*(["pull"] if android else ["file", "recv"]), f"{remote}/{name}", out / "partial.jsonl")
+                    except subprocess.SubprocessError:
+                        pass
+                    raise
+                run(*(["pull"] if android else ["file", "recv"]), f"{remote}/{name}", local)
+                summary = score_file(local, soak, args.max_gap)
+                (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+                if not summary["passed"]:
+                    raise ValueError("Continuous replay failed; see summary.json")
+                continue
             if speaker:
                 pair = []
                 for mode in ("off", "on"):
@@ -124,10 +155,15 @@ if __name__ == "__main__":
     p.add_argument("--runtime", type=Path, required=True)
     p.add_argument("--target", choices=["zh", "en"], default="zh")
     p.add_argument("--tts", action="store_true")
-    p.add_argument("--speaker", action="store_true", help="Run filter off/on pairs with A.pcm and dialogue.pcm")
-    p.add_argument("--repeat", type=int, default=3)
+    modes = p.add_mutually_exclusive_group()
+    modes.add_argument("--speaker", action="store_true", help="Run filter off/on pairs with A.pcm and dialogue.pcm")
+    modes.add_argument("--soak", type=int, metavar="SECONDS", help="Continuously replay one PCM in a single session")
+    p.add_argument("--max-gap", type=int, default=60, help="Maximum seconds between updates during --soak")
+    p.add_argument("--repeat", type=int, help="Number of runs (default 1 for --soak, 3 otherwise)")
     p.add_argument("--timeout", type=int, default=900, help="Seconds per command or transfer")
     options = p.parse_args()
-    if min(options.repeat, options.timeout) < 1:
-        p.error("repeat and timeout must be positive")
+    if options.repeat is None:
+        options.repeat = 1 if options.soak is not None else 3
+    if min(options.repeat, options.timeout, options.max_gap) < 1:
+        p.error("repeat, timeout and max-gap must be positive")
     run_replay(options)

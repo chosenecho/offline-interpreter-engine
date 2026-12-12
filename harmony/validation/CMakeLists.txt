@@ -1,5 +1,6 @@
 # Only linked into a dedicated validation HAP, never the distribution HAR.
-add_library(oi_tests SHARED runner.cpp)
+add_library(oi_tests SHARED runner.cpp ../../tests/test_replay_sdk.cpp ../../tests/soak_sdk.cpp)
+target_compile_definitions(oi_tests PRIVATE OI_REPLAY_EMBEDDED=1)
 set_target_properties(oi_tests PROPERTIES LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 target_link_libraries(oi_tests PRIVATE offline_ai_core ace_napi.z)
 target_compile_options(oi_tests PRIVATE -UNDEBUG -fvisibility=hidden)

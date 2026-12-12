@@ -54,6 +54,8 @@ out/host/pcm_example out/models out/fixtures/01_single_speaker_talk.pcm zh
 
 For a [paired speaker filter test](docs/mobile.md#声纹过滤对照测试), enroll the first five seconds of the single-speaker fixture and replay the labelled dialogue with filtering off and on. The scorer checks synthesized PCM callbacks without opening a microphone or speaker.
 
+Use [continuous replay](docs/mobile.md#连续回放) to exercise one session for 30 minutes. The report records progress and memory samples without saving speech or text. The optional [HarmonyOS validation app](docs/mobile.md#鸿蒙应用内静音回放) runs these checks on devices that disallow CLI execution from temporary storage.
+
 On Windows, `python tools/generate_fixtures.py out/fixtures` uses Windows PowerShell, an English SAPI voice and FFmpeg to generate the example inputs and references. The second voice uses a pitch shift. These are repeatability checks, not a representative voiceprint dataset.
 
 The CLI accepts PCM or WAV and paces input by default. Use `--fast` for functional checks only. `--expect-silence` requires zero turns. Without `--output`, metrics go to stdout. Reports contain speech content. The CLI does not play audio. For an actual PCM callback see [examples/pcm.cpp](examples/pcm.cpp).

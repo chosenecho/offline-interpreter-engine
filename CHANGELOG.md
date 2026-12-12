@@ -2,6 +2,11 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 12
+
+- Add a continuous external PCM test with periodic callback and memory counters. Check the final report for interrupted runs, stalls and missing audio by subtitle ID.
+- Offer file-based speaker and continuous replay in a separate HarmonyOS validation app with no microphone or network permissions. The default four-suite app remains independent of model files.
+
 ### Local revision 11
 
 - Release a repeated long English sentence when subsequent speech has crossed another sentence boundary. Preserve the revisable words for the next update. Device testing is pending.

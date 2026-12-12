@@ -43,6 +43,14 @@ python source/tools/device_tests.py ohos ohos/arm64-v8a --serial DEVICE_ID
 
 鸿蒙设备若提示 `Permission denied` 或退出码 126，可直接在包根目录运行 `python source/tools/prepare_harmony_tests.py validation/ohos/arm64-v8a out/harmony-tests`，按 source/docs/mobile.md 的步骤签名运行。此测试不依赖模型，也不需要变更系统执行权限。
 
+需要在测试应用中验证真实模型时，使用新的输出目录。
+
+~~~powershell
+python -B source/tools/prepare_harmony_tests.py validation/ohos/arm64-v8a out/harmony-replay --replay-runtime ohos/arm64-v8a --ohos "$env:DEVECO_SDK_HOME/default/openharmony/native"
+~~~
+
+按[鸿蒙应用内静音回放](docs/mobile.md#鸿蒙应用内静音回放)配置调试签名、准备公开测试输入和取回报告。在包根目录调用脚本时，将文档中的 `tools/` 替换为 `source/tools/`。也可按[连续回放](docs/mobile.md#连续回放)检查外部 PCM 会话。
+
 重新打包时，在干净的独立 Git 仓库中按移动端文档构建两个 SDK 和示例。将 tools/build.py 的双端 ARM64 Release 输出都放在 out 下，再运行 `python tools/package_preview.py --ndk ANDROID_NDK --ohos OHOS_NATIVE --native out --output out/preview`。输出目录须为新路径。
 
 如需附带优化版，在独立构建目录生成 ARM64 KleidiAI HAR 和引用它的 HAP，将 `--kleidi-har PATH_TO_HAR --kleidi-hap PATH_TO_HAP` 加到打包命令。打包工具核对原生库和目标架构，优化版 HAP 仅参与比较，包内只保留通用版未签名示例。

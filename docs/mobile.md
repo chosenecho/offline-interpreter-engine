@@ -148,6 +148,38 @@ try { devecocli build --modules entry } finally { Pop-Location }
 
 用 `hdc -t DEVICE_ID shell "hilog -T OiValidation -z 100"` 获取日志。按本次页面启动时间戳分组，检查 `test_native_core`、`test_core_logic`、`test_property_suite`、`test_sdk` 都有 `END` 且返回码为 0，最后有 `DONE 4/4`。中途退出、只有 BEGIN 或缺少本次结果都不能视为通过。真实模型与音频需另行验收。
 
+### 鸿蒙应用内静音回放
+
+部分真机禁止执行临时目录中的 CLI。使用第十二版或之后同一提交的测试库和生成器，可以在没有录音、联网权限的测试 HAP 内运行真实模型。它只处理应用私有目录中的合成 PCM。选择普通版时仍然只执行上述四组测试。
+
+从干净源码构建时，先按照前文准备 `harmony/sdk/libs/arm64-v8a` 和 `out/ohos/arm64-v8a/Release`。从 SDK ZIP 构建时，改用 [START_HERE](../START_HERE.md) 中的路径。将包名改成测试签名对应的独立调试包名，参数在生成和传输时须保持一致。
+
+~~~powershell
+$sdk = "$env:DEVECO_SDK_HOME/default/openharmony/native"
+$app = 'org.offlineinterpreter.validation'
+python -B tools/prepare_harmony_tests.py out/ohos/arm64-v8a/Release out/harmony-replay --bundle $app --replay-runtime harmony/sdk/libs/arm64-v8a --ohos $sdk
+Push-Location out/harmony-replay
+try { devecocli build --modules entry } finally { Pop-Location }
+~~~
+
+生成器校验两份运行库和工具链声明，打包对应声明。按上节配置本地调试签名，安装并打开应用，等待四组测试通过。预先用 `tools/generate_fixtures.py` 生成两份合成语音和参考标注，准备含 TTS 的完整模型。只将允许传输的公开测试数据放到设备。
+
+~~~powershell
+python -B tools/harmony_replay.py --serial DEVICE_ID --bundle $app --fixtures out/fixtures stage --models out/models
+~~~
+
+脚本只访问指定调试应用的 files 目录。首次传输到新的临时目录，逐文件比对 SHA-256 后再改名为 `oi-validation`。如果目标已经存在，只核对内容，不替换文件。中断时可能保留脚本打印的 `oi-upload-...` 目录。测试 HAP 本身不含模型和样本。
+
+在页面选择声纹对照、1 分钟短测或 30 分钟连续测试，保持前台。声纹对照会在两个独立会话中分别关闭和开启过滤，完整评分要求重复三对。连续回放会完成最后一轮样本，运行时间略长于所选时长。停止按钮会请求取消，模型加载或收尾时可能需要等待；取消或退出产生的未完成报告不能计入验收。仅当应用提示回放完成时，用页面显示的纯数字报告编号取回对应文件。每次使用新目录。
+
+~~~powershell
+python -B tools/harmony_replay.py --serial DEVICE_ID --bundle $app --fixtures out/fixtures collect --run-id RUN_ID --mode speaker --reports out/harmony-speaker-1
+python -B tools/harmony_replay.py --serial DEVICE_ID --bundle $app --fixtures out/fixtures collect --run-id RUN_ID --mode short --reports out/harmony-short
+python -B tools/harmony_replay.py --serial DEVICE_ID --bundle $app --fixtures out/fixtures collect --run-id RUN_ID --mode long --reports out/harmony-long
+~~~
+
+脚本在取回报告前后核对哈希，在本地写出 `summary.json`。声纹对照的原始报告包含合成样本字幕。回放输入、模型缓存和报告留在调试应用私有目录，检查完毕后由测试者按需清理。应用内回放走外部 PCM 路径，实际采集、耳机播报、断连及后台运行另行验收。
+
 ## 带模型设备回放
 
 ### 断句与延迟回归
@@ -177,6 +209,28 @@ python tools/score_replay.py --metrics-dir out/android-reports/run-1 --fixtures-
 ~~~
 
 每端默认重复 3 次。每次运行使用新的报告目录，按 run-1 到 run-3 分别评分。脚本的设备传输流程已用模拟命令测试，完整真机运行待验证。该 CLI 不会打开麦克风或扬声器。另在示例应用验证真实音频，按[验收记录](validation.md)测量首音、声纹与稳定性。
+
+### 连续回放
+
+使用同一会话连续送入双人英语 PCM。命令行工具和鸿蒙测试应用都调用公开 C API，目标语言为中文，使用合成音频回调，关闭本人过滤。只在模型就绪后计时。每 20 毫秒送入最多 320 个采样点，每轮后插入 1.5 秒静音，使相邻轮次可以正常断句。连续运行不重载模型、不重启会话，结束时排空任务并销毁会话。
+
+在 Linux 主机按 README 配置运行库和模型后，可用独立网络命名空间运行。示例使用外部超时保护，以免卡死的进程无限等待。保留测试程序退出码。程序异常、超时、报告缺失或评分失败均不视为通过。
+
+~~~sh
+mkdir out/soak
+timeout -k 20 2150 unshare -Urn out/host/test_replay_sdk out/models out/fixtures/02_two_speaker_dialog.pcm --soak 1800 out/soak/report.jsonl &&
+python3 -B tools/score_soak.py out/soak/report.jsonl --seconds 1800 >out/soak/summary.json
+~~~
+
+允许执行临时文件的设备可使用以下命令。使用展开的 SDK 包时，程序目录和运行库均在对应平台的 ABI 目录下。默认只运行一次长测。可以用 `--soak 60` 先做短测。
+
+~~~powershell
+python -B tools/device_replay.py android out/android/arm64-v8a/Release --serial ANDROID_ID --models out/models --runtime android/sdk/build/staged/jni/arm64-v8a/libonnxruntime.so --input out/fixtures/02_two_speaker_dialog.pcm --soak 1800 --reports out/android-soak
+~~~
+
+报告每 10 秒记录累计输入和输出采样点、已完成的译文更新、含非静音采样的音频包、不同字幕卡数量和进程资源。只记数值，不保存音频或字幕正文。每张卡可含多句话，一次更新也可能对应多个音频包。以字幕编号核对回调是否匹配，在结束时检查尚未合成的卡和没有译文的音频。卡片匹配不能证明逐句完整性，另用标注样本核对。
+
+评分检查输入采样数、实际送入时间、报告连续性、回调进度和最终匹配。默认 `--max-gap 60` 表示本组持续有语音的合成样本超过 60 秒没有译文更新或非静音输出时判为异常。它不是设备首音目标。进程内存为每 10 秒及阶段切换时采样的 RSS，系统未提供时显示 null。记录峰值和销毁前后的变化，不从单次差值推断泄漏。该测试不覆盖物理扬声器或耳机。
 
 ### 声纹过滤对照测试
 
