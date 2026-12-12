@@ -198,6 +198,8 @@ private:
         bool active_card_has_sentences = false, ended = false, had_valley_split = false, vad_speech_since_step = true;
         size_t vad_shed_samples = 0, pending_carry_samples = 0, stream_base_sample = 0;
         size_t pushed_samples = 0, audio_pcm_base_sample = 0, overlap_prefix_samples = 0;
+        size_t quiet_at_pending_samples = 0;
+        int64_t last_partial_cost_ms = 0;
         std::vector<float> pending_pcm, audio_pcm;
         SentenceCommitter committer{0};
         double last_commit_audio_sec = 0.0;
@@ -230,6 +232,15 @@ private:
         int64_t asr_lock_wait_ms_total = 0, asr_queue_wait_ms_total = 0, asr_cached_kv_sum = 0;
         int64_t tts_underrun_count = 0, tts_underrun_ms = 0, tts_prev_clause_end_ms = 0;
         std::unordered_map<int64_t, int64_t> last_partial_wall_by_item;
+
+        // Timing and boundary counts only. Do not persist intermediate transcripts.
+        struct PartialRec {
+            int segment_id;
+            int64_t input_end_ms, start_ms, done_ms, delta_ms;
+            size_t committed;
+            bool internal_boundary, complete_tail;
+        };
+        std::vector<PartialRec> partials;
 
         struct CommitRec {
             int64_t record_id = 0, utterance_id = 0, audio_start_ms = 0, audio_end_ms = 0, asr_ms = 0, speaker_ms = 0, wall_ms = 0;

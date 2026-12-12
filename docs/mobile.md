@@ -80,6 +80,20 @@ try { devecocli build --modules entry } finally { Pop-Location }
 
 ## 带模型设备回放
 
+### 断句与延迟回归
+
+整段词错误率为零时，词仍可能被分到错误的句子。对有逐句标注的固定样本，可以同时检查参考句界与延迟。
+
+~~~powershell
+python tools/score_replay.py --metrics-dir out/reports --fixtures-dir out/fixtures --gate --gate-require-ref-boundaries
+~~~
+
+此选项要求归一化后的完整词序一致，并且参考句子之间的每个词位置都出现分段。额外分段单独报告，允许长句拆分。无标注或词序不一致时无法按位置比较，严格检查会失败。普通 `--gate` 仍沿用原阈值。对每轮数据分别检查，保留超时轮次。
+
+新版报告的 `partials` 数组记录每次成功的中间识别。用 `inputEndMs` 定位该步已处理的音频末尾，用 `startRelMs` 和 `doneRelMs` 定位推理起止时间，`committed` 是该步提交的句数。翻译完成时间取 `turns[].translationDoneRelMs`。前者是估算的音频时间，后者是相对回放开始的墙钟时间。只有按实时速度回放才适合对照。中间步骤不写入识别文本，最终报告仍含原文和译文。
+
+### 设备命令行
+
 鸿蒙的 libonnxruntime.so 依赖同架构的 libc++_shared.so。两者须放在同一目录，脚本在传输前检查并一起发送。Android 使用独立的运行库文件。请使用第三份或更新的本地预览包，旧版鸿蒙 CLI 目录缺少该依赖。
 
 用 [device_replay.py](../tools/device_replay.py) 运行合成语音样本。它先校验本地模型和 ELF 架构，再向指定测试设备的独立临时目录传入权重、运行库、CLI 和音频。输入文件名限 ASCII 字母、数字、下划线和短横线。设备需留出权重、缓存和报告空间。只使用允许传到该设备的样本。正常结束或失败时会尝试清理本次目录，设备断连可能残留文件。本地报告包含原文和译文。

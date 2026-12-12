@@ -10,6 +10,7 @@
 | source.zip | 同一提交的 Git 源码归档 |
 | offline-interpreter-engine-0.1.0-alpha.aar | Android ARM64 SDK。使用示例见 source/android/sample |
 | offline-interpreter.har | HarmonyOS ARM64 和 x86_64 SDK。使用示例见 source/harmony/sample |
+| kleidiai/offline-interpreter.har（可选） | 仅供已确认支持 dotprod、FP16、i8mm、BF16 的 ARM64 鸿蒙设备。同一应用只选一份 HAR，未知设备使用根目录通用版 |
 | samples/ | Android 调试 APK 与未签名 HarmonyOS HAP，后者安装前需要本地签名 |
 | validation/ohos/arm64-v8a/ | 仅供测试的原生库。可生成独立鸿蒙测试工程，无需模型或麦克风权限 |
 | android/arm64-v8a/、ohos/arm64-v8a/ | 对应平台的回放 CLI、PCM 示例、测试程序及 ONNX Runtime 动态库 |
@@ -37,3 +38,5 @@ python source/tools/device_tests.py ohos ohos/arm64-v8a --serial DEVICE_ID
 鸿蒙设备若提示 `Permission denied` 或退出码 126，可直接在包根目录运行 `python source/tools/prepare_harmony_tests.py validation/ohos/arm64-v8a out/harmony-tests`，按 source/docs/mobile.md 的步骤签名运行。此测试不依赖模型，也不需要变更系统执行权限。
 
 重新打包时，在干净的独立 Git 仓库中按移动端文档构建两个 SDK 和示例。将 tools/build.py 的双端 ARM64 Release 输出都放在 out 下，再运行 `python tools/package_preview.py --ndk ANDROID_NDK --ohos OHOS_NATIVE --native out --output out/preview`。输出目录须为新路径。
+
+如需附带优化版，在独立构建目录生成 ARM64 KleidiAI HAR 和引用它的 HAP，将 `--kleidi-har PATH_TO_HAR --kleidi-hap PATH_TO_HAP` 加到打包命令。打包工具核对原生库和目标架构，优化版 HAP 仅参与比较，包内只保留通用版未签名示例。

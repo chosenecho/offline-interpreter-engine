@@ -48,16 +48,16 @@ def inspect_elf(tool, path, platform, available):
     return {"sha256": digest(path), "needed": dependencies}
 
 
-def verify_packages(tool, tmp):
+def verify_packages(tool, tmp, kleidi_har=None, kleidi_hap=None):
     records = {}
 
-    def inspect_pair(platform, abi, name, sdk, app, available):
+    def inspect_pair(platform, abi, name, sdk, app, available, prefix=""):
         verify_lib(sdk, abi, name)
         if sdk != app:
             raise ValueError(f"{platform}/{abi}/{name} differs between SDK and sample")
         path = tmp / name
         path.write_bytes(sdk)
-        records[f"{platform}/{abi}/{name}"] = inspect_elf(tool, path, platform, available)
+        records[f"{prefix}{platform}/{abi}/{name}"] = inspect_elf(tool, path, platform, available)
 
     with zipfile.ZipFile(AAR) as aar, zipfile.ZipFile(APK) as apk:
         with zipfile.ZipFile(io.BytesIO(aar.read("classes.jar"))) as classes:
@@ -70,20 +70,34 @@ def verify_packages(tool, tmp):
         for name in sorted(libs):
             inspect_pair("android", ABI, name, aar.read(f"jni/{ABI}/{name}"),
                          apk.read(f"lib/{ABI}/{name}"), libs)
-    with tarfile.open(HAR) as har, zipfile.ZipFile(HAP) as hap:
-        meta = json.load(har.extractfile("package/oh-package.json5"))
-        if (meta["name"], meta["version"]) != (NAME, VERSION):
-            raise ValueError("Unexpected HarmonyOS package identity")
-        har.getmember("package/Index.ets")
-        libs = {"liboffline_ai_napi.so", "libonnxruntime.so", "libc++_shared.so"}
-        expected = sorted(f"libs/{abi}/{n}" for abi in (ABI, "x86_64") for n in libs)
-        if (sorted(n for n in hap.namelist() if n.endswith(".so")) != expected or
-                sorted(n for n in har.getnames() if n.endswith(".so")) != ["package/" + n for n in expected]):
-            raise ValueError("Unexpected HarmonyOS library set")
-        for abi in (ABI, "x86_64"):
-            for name in sorted(libs):
-                inspect_pair("ohos", abi, name, har.extractfile(f"package/libs/{abi}/{name}").read(),
-                             hap.read(f"libs/{abi}/{name}"), libs)
+    pairs = [(HAR, HAP, (ABI, "x86_64"), "")]
+    if bool(kleidi_har) != bool(kleidi_hap):
+        raise ValueError("Provide both a KleidiAI HAR and its consuming HAP")
+    if kleidi_har:
+        pairs.append((kleidi_har, kleidi_hap, (ABI,), "kleidiai/"))
+    for library, sample, abis, prefix in pairs:
+        with tarfile.open(library) as har, zipfile.ZipFile(sample) as hap:
+            meta = json.load(har.extractfile("package/oh-package.json5"))
+            if (meta["name"], meta["version"]) != (NAME, VERSION):
+                raise ValueError("Unexpected HarmonyOS package identity")
+            har.getmember("package/Index.ets")
+            libs = {"liboffline_ai_napi.so", "libonnxruntime.so", "libc++_shared.so"}
+            expected = sorted(f"libs/{abi}/{n}" for abi in abis for n in libs)
+            if (sorted(n for n in hap.namelist() if n.endswith(".so")) != expected or
+                    sorted(n for n in har.getnames() if n.endswith(".so")) != ["package/" + n for n in expected]):
+                raise ValueError("Unexpected HarmonyOS library set")
+            for abi in abis:
+                for name in sorted(libs):
+                    sdk = har.extractfile(f"package/libs/{abi}/{name}").read()
+                    if name == "liboffline_ai_napi.so" and abi == ABI:
+                        markers = (b"qwen3-asr-kleidiai", b"llama-cpp-kleidiai", b"kleidiai.cpp")
+                        if any((marker in sdk) != bool(prefix) for marker in markers):
+                            raise ValueError("Mismatched ARM64 CPU backend")
+                    inspect_pair("ohos", abi, name, sdk, hap.read(f"libs/{abi}/{name}"), libs, prefix)
+                    if prefix and name != "liboffline_ai_napi.so":
+                        key = f"ohos/{abi}/{name}"
+                        if records[prefix + key] != records[key]:
+                            raise ValueError(f"Runtime differs between CPU configurations: {key}")
     return records
 
 
@@ -98,7 +112,12 @@ def digest(path):
 def assemble(args, stage):
     readelf = args.ohos / "llvm/bin/llvm-readelf.exe"
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
-        sdk = verify_packages(readelf, Path(tmp))
+        sdk = verify_packages(readelf, Path(tmp), args.kleidi_har, args.kleidi_hap)
+    if args.kleidi_har:
+        # The consuming HAP may be locally signed. Never put it into the archive.
+        folder = stage / "kleidiai"
+        folder.mkdir()
+        shutil.copyfile(args.kleidi_har, folder / HAR.name)
     git("archive", "--format=zip", f"--prefix={NAME}/", "-o", stage / "source.zip", "HEAD")
     (stage / "REVISION").write_text(git("rev-parse", "HEAD") + "\n", encoding="ascii")
     for file in (AAR, HAR, ROOT / "LICENSE"):
@@ -158,6 +177,8 @@ def assemble(args, stage):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--kleidi-har", type=Path, help="Optional ARM64 KleidiAI HAR")
+    parser.add_argument("--kleidi-hap", type=Path, help="Matching application for verification only")
     for name in ("ndk", "ohos", "native", "output"):
         parser.add_argument("--" + name, type=Path, required=True)
     args = parser.parse_args()

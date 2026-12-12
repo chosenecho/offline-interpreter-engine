@@ -32,6 +32,13 @@ constexpr int64_t kTtsBackpressureDropMs = 25000;
 constexpr int64_t kUnclosedTailHoldMs = 1100;
 constexpr int64_t kUnclosedTailActiveHoldMs = 4500;
 constexpr float kSilenceDeltaPeakRms = 0.0028f;
+constexpr size_t kQuietTailSamples = kSampleRate / 5;
+
+bool has_quiet_tail(const std::vector<float>& pcm) {
+    return pcm.size() >= kQuietTailSamples &&
+           max_window_rms_20ms(pcm.data() + pcm.size() - kQuietTailSamples,
+                               kQuietTailSamples) < kSilenceDeltaPeakRms;
+}
 
 int64_t samples_to_ms(size_t n) {
     return static_cast<int64_t>(std::llround((static_cast<double>(n) / kSampleRate) * 1000.0));
@@ -1039,7 +1046,13 @@ size_t CoreSession::current_partial_hop_samples_locked(const LiveUtteranceState&
     if (live.steps_completed == 0) return kFirstStreamHopSamples;
     const bool warm = is_thermal_warm_locked();
     if (SentenceCommitter::has_internal_sentence_boundary(live.last_live_tail)) {
-        return warm ? kWarmConfirmStreamHopSamples : kConfirmStreamHopSamples;
+        // With a boundary pending, a long wait may force a costlier full
+        // segment decode. Only use the short hop when there is spare capacity.
+        constexpr int64_t frame_ms = 40;
+        const bool spare = live.last_partial_cost_ms > 0 &&
+                           live.last_partial_cost_ms + frame_ms <= samples_to_ms(kConfirmStreamHopSamples) &&
+                           mt_in_flight_ == 0 && !tts_synth_in_flight_.load(std::memory_order_acquire);
+        return warm && !spare ? kWarmConfirmStreamHopSamples : kConfirmStreamHopSamples;
     }
     const size_t rem = kEncBlockSamples - ((live.pushed_samples + live.pending_carry_samples) % kEncBlockSamples);
     size_t aligned = rem >= 16000u ? rem : (rem + kEncBlockSamples);
@@ -1066,7 +1079,19 @@ void CoreSession::maybe_kick_live_partial() {
             active_utt_->pushed_samples >= kMaxLivePartialPushedSamples) return;
         const size_t new_pending = active_utt_->pending_pcm.size() > active_utt_->pending_carry_samples
             ? (active_utt_->pending_pcm.size() - active_utt_->pending_carry_samples) : 0;
-        if (new_pending < current_partial_hop_samples_locked(*active_utt_)) return;
+        const size_t hop = current_partial_hop_samples_locked(*active_utt_);
+        if (new_pending < hop) {
+            // Block alignment can postpone the next update by almost three seconds
+            // after a confirmation. Probe a quiet gap without forcing an endpoint.
+            if (hop <= kEncBlockSamples || new_pending < kSampleRate ||
+                new_pending + kSampleRate / 2 > hop) return;
+            // A translation may occupy the CPU for the whole gap. Remember it
+            // for at most a second, without treating resumed speech as silence.
+            if (has_quiet_tail(active_utt_->pending_pcm)) active_utt_->quiet_at_pending_samples = new_pending;
+            const size_t quiet_at = active_utt_->quiet_at_pending_samples;
+            if (!quiet_at || new_pending - quiet_at > kSampleRate || new_pending < kSampleRate * 3 / 2 ||
+                mt_in_flight_ > 0 || tts_needs_cpu) return;
+        }
         if (active_utt_->steps_completed >= 1) {
             if (!active_utt_->vad_speech_since_step) return;
             if (max_window_rms_20ms(active_utt_->pending_pcm.data() + active_utt_->pending_carry_samples, new_pending) < kSilenceDeltaPeakRms) return;
@@ -1271,6 +1296,7 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
         if (live->ended || !owns_record_locked(epoch, rec_serial)) return;
         delta = std::move(live->pending_pcm);
         live->pending_pcm.clear();
+        live->quiet_at_pending_samples = 0;
         live->pending_carry_samples = 0;
         live->vad_speech_since_step = false;
         if (delta.empty()) return;
@@ -1313,10 +1339,21 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
         if (step.skipped_busy || !step.error.empty()) return;
 
         ++live->steps_completed;
+        live->last_partial_cost_ms = asr_ms;
         const std::string full_clean = utf8::trim(step.full_text);
         std::tie(resolved_lang, lang_basis) = resolve_asr_lang(step.language, full_clean, locked_lang);
         const double audio_sec = step.audio_sec > 0.0 ? step.audio_sec : (static_cast<double>(live->pushed_samples) / kSampleRate);
-        auto upd = live->committer.on_partial(full_clean, audio_sec);
+        auto upd = live->committer.on_partial(full_clean, audio_sec, has_quiet_tail(delta));
+        if (replay_tel_.active) {
+            const auto origin = replay_tel_.origin_wall_ms;
+            replay_tel_.partials.push_back({
+                live->segment_id,
+                live->started_at_ms - origin + samples_to_ms(live->stream_base_sample + live->pushed_samples),
+                t0 - origin, t0 + asr_ms - origin, samples_to_ms(delta.size()), upd.committed.size(),
+                SentenceCommitter::has_internal_sentence_boundary(upd.uncommitted_text),
+                !upd.uncommitted_text.empty() && !SentenceCommitter::is_tail_syntactically_incomplete(upd.uncommitted_text)
+            });
+        }
         live->last_live_tail = upd.uncommitted_text;
         if (!upd.committed.empty()) {
             native_prefix_to_commit = live->committer.native_committed_prefix();
@@ -1356,9 +1393,16 @@ void CoreSession::maybe_soft_reset_stream(const std::shared_ptr<LiveUtteranceSta
         if (live->native_stream_id <= 0 || live->ended || !owns_record_locked(epoch, rec_serial) || !asr_ ||
             live->committer.committed_text().empty()) return;
         const bool warm = is_thermal_warm_locked();
-        const double trigger_sec = warm ? 8.0 : 10.0, min_shed_sec = warm ? 5.0 : 6.0;
+        // Repeated early resets re-encode several seconds of overlap. Reserve
+        // the shorter warm-up window for the initial stream.
+        const bool early = warm && live->committer.soft_reset_count() == 0;
+        const double trigger_sec = early ? 8.0 : 10.0, min_shed_sec = early ? 5.0 : 6.0;
         const double stream_sec = static_cast<double>(live->pushed_samples) / kSampleRate;
         if (stream_sec < trigger_sec || (!live->committer.last_commit_was_terminal() && stream_sec < 20.0)) return;
+        // Resetting here discards a boundary already observed in the next
+        // sentence and forces two new partials. Keep a bounded confirmation window.
+        if (stream_sec < trigger_sec + 5.0 &&
+            SentenceCommitter::has_internal_sentence_boundary(live->last_live_tail)) return;
 
         const size_t old_base = live->stream_base_sample, old_end = old_base + live->pushed_samples;
         const auto hint = live->committer.get_soft_reset_hint();
@@ -2656,8 +2700,19 @@ std::string CoreSession::build_replay_metrics_json(
                << ",\"rendererRecreateCount\":" << tel.tts_renderer_recreates << ",\"ttfaP50Ms\":" << percentile_val(ttfas, 0.5) << "}";
     } else tts_ss << "null";
 
+    std::ostringstream partials;
+    for (size_t i = 0; i < tel.partials.size(); ++i) {
+        const auto& p = tel.partials[i];
+        if (i) partials << ',';
+        partials << "{\"segmentId\":" << p.segment_id << ",\"inputEndMs\":" << p.input_end_ms
+                 << ",\"startRelMs\":" << p.start_ms << ",\"doneRelMs\":" << p.done_ms
+                 << ",\"deltaMs\":" << p.delta_ms << ",\"committed\":" << p.committed
+                 << ",\"internalBoundary\":" << (p.internal_boundary ? "true" : "false")
+                 << ",\"completeTail\":" << (p.complete_tail ? "true" : "false") << "}";
+    }
     std::ostringstream ss;
     ss << "{\"schemaVersion\":2,\"fileName\":" << json_str(file_name) << ",\"targetLang\":" << json_str(target_lang_code)
+       << ",\"partials\":[" << partials.str() << "]"
        << ",\"audioDurationMs\":" << audio_dur_ms << ",\"wallElapsedMs\":" << wall_elapsed_ms
        << ",\"turnCount\":" << tel.commits.size() << ",\"speakerCount\":" << speakers.size()
        << ",\"promptLeakCount\":" << leaks << ",\"partialStepCount\":" << tel.partial_step_count

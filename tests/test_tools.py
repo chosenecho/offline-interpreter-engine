@@ -167,3 +167,23 @@ class ToolsTest(unittest.TestCase):
         self.assertEqual(row["untranslatedTurns"], 1)
         self.assertIsNone(row["wer"])
         self.assertIsNone(row["der"])
+
+    def test_same_words_shifted_boundary(self):
+        ref = {"sentences": [
+            {"text": "They agreed.", "speaker": "A", "start_ms": 0, "end_ms": 1200},
+            {"text": "According to Sam, profits rose.", "speaker": "A", "start_ms": 1300, "end_ms": 3700}]}
+        parser = argparse.ArgumentParser()
+        add_score_flags(parser)
+        args = parser.parse_args(["--gate", "--gate-require-ref-boundaries"])
+        def score(parts):
+            return score_single_file({"turns": [{"source": p, "translation": "好"} for p in parts]}, ref)
+        shifted = score(["They agreed, according to Sam.", "Profits rose."])
+        self.assertEqual(shifted["wer"], 0)
+        self.assertEqual((shifted["missingRefBoundaries"], shifted["extraTurnBoundaries"]), (1, 1))
+        self.assertTrue(any("missingRefBoundaries" in msg for msg in check_gates(shifted, args)))
+        exact = score(["They agreed.", "According to Sam,", "profits rose."])
+        self.assertEqual((exact["missingRefBoundaries"], exact["extraTurnBoundaries"]), (0, 1))
+        self.assertFalse(any("missingRefBoundaries" in msg for msg in check_gates(exact, args)))
+        changed = score(["They agreed.", "According to Jane, profits rose."])
+        self.assertIsNone(changed["missingRefBoundaries"])
+        self.assertTrue(any("missingRefBoundaries" in msg for msg in check_gates(changed, args)))

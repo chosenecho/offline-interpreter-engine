@@ -331,6 +331,39 @@ void test_campp_sliding_window_and_sentence_split() {
 }
 
 void test_sentence_committer_guards_and_soft_reset() {
+    // Pauses may confirm a phrase even if the next update changes its period to a comma.
+    const std::string phrase = "Our experiment showed a real improvement in daily performance";
+    SentenceCommitter quiet;
+    assert(quiet.on_partial(phrase + ".", 4.2, true).committed.empty());
+    const auto resumed = quiet.on_partial(phrase + ", according to the latest figures.", 5.7);
+    assert(resumed.committed.size() == 1 && resumed.committed[0].text == phrase + ".");
+    assert(std::abs(resumed.committed[0].end_sec - 4.2) < 0.001);
+    assert(resumed.uncommitted_text == "according to the latest figures.");
+    assert(quiet.native_committed_prefix() == phrase + ",");
+    auto rest = quiet.flush_final(phrase + ", according to the latest figures.", 6.0);
+    assert(rest.committed.size() == 1 && rest.committed[0].text == "according to the latest figures.");
+    SentenceCommitter continuous;
+    continuous.on_partial(phrase + ".", 4.2);
+    assert(continuous.on_partial(phrase + ", according to the latest figures.", 5.7).committed.empty());
+    SentenceCommitter revised;
+    revised.on_partial(phrase + ".", 4.2, true);
+    assert(revised.on_partial("Our experiment showed no improvement in daily performance, sadly.", 5.7).committed.empty());
+    for (const std::string stem : {"We are ready", "I should have given the report to Dr",
+                                   "We expect to make this information available to"}) {
+        SentenceCommitter fragment;
+        fragment.on_partial(stem + ".", 3.2, true);
+        assert(fragment.on_partial(stem + ", more details", 4.5).committed.empty());
+    }
+    SentenceCommitter decimal;
+    decimal.on_partial("The new forecast puts the current rate at 3.", 4.0, true);
+    assert(decimal.on_partial("The new forecast puts the current rate at 3.5 percent", 5.2).committed.empty());
+    SentenceCommitter chinese;
+    const std::string report = "技术团队已经完成了所有必要的准备工作";
+    chinese.on_partial(report + "。", 4.5, true);
+    auto confirmed = chinese.on_partial(report + "，接下来我们", 5.8);
+    assert(confirmed.committed.size() == 1 && confirmed.committed[0].text == report + "。");
+    assert(confirmed.uncommitted_text == "接下来我们");
+
     // 1. Dangling / chunk-end synthetic period guard
     SentenceCommitter c(1);
     assert(c.on_partial("I believe every model company does distillation, whether it's.", 3.0).committed.empty());

@@ -142,6 +142,7 @@ def score_single_file(metrics: dict[str, Any], ref: dict[str, Any] | None) -> di
         "tts": tts_sum, "audioDurationMs": audio_dur_ms, "wallElapsedMs": int(metrics.get("wallElapsedMs", 0)),
         "perf": metrics.get("perf") or None, "wer": None, "der": None,
         "refSentenceP50LatencyMs": None, "refSentenceP90LatencyMs": None, "matchedRefSentences": 0, "totalRefSentences": 0,
+        "missingRefBoundaries": None, "extraTurnBoundaries": None,
     }
     if not ref or not ref.get("sentences"):
         return res
@@ -149,6 +150,15 @@ def score_single_file(metrics: dict[str, Any], ref: dict[str, Any] | None) -> di
     ref_sents: list[dict[str, Any]] = ref.get("sentences", [])
     res["totalRefSentences"] = len(ref_sents)
     res["wer"] = round(compute_wer(" ".join(s["text"] for s in ref_sents), hyp_full), 4)
+    # Equal word streams can still move an attribution into the wrong sentence.
+    # Compare exact word offsets only when they share a coordinate system.
+    ref_tokens = [normalize_words(s["text"]) for s in ref_sents]
+    if (ref_tokens and all(ref_tokens) and all(turn_toks) and
+            list(itertools.chain.from_iterable(ref_tokens)) == list(itertools.chain.from_iterable(turn_toks))):
+        ref_ends = set(itertools.accumulate(map(len, ref_tokens[:-1])))
+        hyp_ends = set(itertools.accumulate(map(len, turn_toks[:-1])))
+        res["missingRefBoundaries"] = len(ref_ends - hyp_ends)
+        res["extraTurnBoundaries"] = len(hyp_ends - ref_ends)
     units = [{"words": set(normalize_words(t.get("source", ""))), "start_ms": int(t.get("audioStartMs", 0)),
               "end_ms": int(t.get("audioEndMs", 0)), "done_ms": int(t.get("translationDoneRelMs", 0)),
               "speaker": t.get("speakerId") or "UNK", "has_trans": bool((t.get("translation") or "").strip())} for t in turns]
@@ -192,6 +202,8 @@ def check_gates(r: dict[str, Any], args: argparse.Namespace) -> list[str]:
     fn = r["fileName"]
     eff_p90 = r["refSentenceP90LatencyMs"] if r["refSentenceP90LatencyMs"] is not None else r["turnP90LatencyMs"]
     checks: list[tuple[bool, str]] = [
+        (args.gate_require_ref_boundaries and r["missingRefBoundaries"] != 0,
+         f"{fn}: missingRefBoundaries={r['missingRefBoundaries']} (requires identical normalized words and all reference boundaries)"),
         (r["turnCount"] <= 0, f"{fn}: no speech turns (use interpreter_probe --expect-silence for silence)"),
         (r["promptLeaks"] > 0, f"{fn}: promptLeaks={r['promptLeaks']} > 0"),
         (r["turnCount"] > 0 and r.get("translatedTurnCount", 0) == 0, f"{fn}: translatedTurnCount=0 (targetLang={r.get('targetLang', '')})"),
@@ -251,6 +263,8 @@ def cmd_score(args: argparse.Namespace) -> None:
         print(f"{r['fileName']:<26} | {r['turnCount']:>5} | {spk_s:>5} | {wer_s:>6} | {der_s:>6} | {p50/1000:>7.2f}s | {p90/1000:>7.2f}s | {r['maxPartialGapMs']:>5}ms | {r['promptLeaks']:>5} | {r['avgCachedTokens']:>7.1f}")
         print(f"  quality: maxE2E={r['maxE2eLatencyMs']/1000:.2f}s | echoes={r['boundaryEchoCount']} | backtracks={r['timestampBacktracks']} | tinySlices={r['tinySliceCount']} | outOfRange={r['timestampOutOfRange']} | untrans={r['untranslatedTurns']} | cardInv={r['cardOrderInversions']} | orphanSpk={r['orphanSpeakers']}")
         print(f"  coherence: cards={r['cardCount']} | maxLenCuts={r['maxLengthSplits']} | sameSpkSplits={r['sameSpeakerCardSplits']} | dangling={r['danglingTails']} ({r['danglingTailRate']*100:.1f}%) | commaCuts={r['commaCommits']} | shortFrags={r['orphanShortFrags']} | lowerCont={r['lowercaseContStarts']} | refSplitRate={sr_s}")
+        if r["missingRefBoundaries"] is not None:
+            print(f"  boundaries: missing={r['missingRefBoundaries']} | extra={r['extraTurnBoundaries']}")
         if isinstance(r.get("tts"), dict):
             t = r["tts"]
             print(f"  tts: clauses={t['clauseCount']} | aud={t['audioTotalMs']/1000:.1f}s | deadSil={t['deadSilenceMs']/1000:.1f}s ({t['deadSilenceRatio']*100:.1f}%) | gapP50/P90/Max={t['interClauseGapP50Ms']}/{t['interClauseGapP90Ms']}/{t['interClauseGapMaxMs']}ms | rtfP50/P90={t['liveRtfP50']:.2f}x/{t['liveRtfP90']:.2f}x | underruns={t['underrunCount']}({t['underrunMs']}ms) | recreates={t['rendererRecreateCount']} | ttfaP50={t['ttfaP50Ms']}ms")
@@ -287,6 +301,8 @@ def add_score_flags(p: argparse.ArgumentParser) -> None:
         ("--gate-max-maxlen-cuts", {"type": int, "default": None}), ("--gate-max-same-spk-splits", {"type": int, "default": None}),
         ("--gate-max-dangling-rate", {"type": float, "default": None}), ("--gate-max-tts-gap-p90-ms", {"type": int, "default": None}),
         ("--gate-max-tts-underruns", {"type": int, "default": None}),
+        ("--gate-require-ref-boundaries", {"action": "store_true",
+            "help": "With --gate, require identical normalized words and a turn break at every reference sentence end."}),
     ]:
         p.add_argument(name, **kw)
 

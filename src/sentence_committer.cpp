@@ -358,6 +358,7 @@ void SentenceCommitter::rebase_after_soft_reset(double new_base_sec, const std::
     last_committed_boundary_est_sec_ = std::max(last_committed_boundary_est_sec_, base_time_sec_);
     last_committed_boundary_min_sec_ = std::max(last_committed_boundary_min_sec_, base_time_sec_);
     committed_text_.clear(); stripped_echo_prefix_.clear(); prev_live_text_.clear();
+    prev_quiet_tail_ = false;
     prev_live_audio_sec_ = base_time_sec_;
     first_seen_punct_map_.clear();
     ++soft_reset_count_;
@@ -463,12 +464,36 @@ std::string SentenceCommitter::extract_live_preview_tail(const std::string& raw_
     return utf8::starts_with(clean, tc) ? utf8::trim_start(clean.substr(tc.size())) : "";
 }
 
-SentenceCommitUpdate SentenceCommitter::on_partial(const std::string& raw_live_text, double stream_audio_sec) {
+// A phrase ending in silence may be re-punctuated as speech resumes. Require
+// agreement through the last word, plus new speech beyond the punctuation.
+static bool confirms_paused_phrase(const std::string& previous, const std::string& live, size_t base) {
+    if (previous.empty() || base + previous.size() >= live.size()) return false;
+    size_t dot = 0;
+    const auto before = utf8::prev_cp(previous, previous.size(), &dot);
+    if (before != '.' && before != 0x3002) return false;
+    if (live.compare(base, dot, previous, 0, dot) != 0) return false;
+    const auto now = utf8::peek_cp(live, base + dot);
+    // Period/comma pairs have the same UTF-8 width. The native prefix must
+    // advance over the model's real punctuation, including a revised comma.
+    if (now != before && now != (before == '.' ? ',' : 0xFF0C)) return false;
+    const size_t end = base + previous.size();
+    const size_t next = skip_ws(live, end);
+    if (next == live.size() || (before == '.' && next == end)) return false;
+    const auto resumed = utf8::peek_cp(live, next);
+    if (!utf8::is_latin_word_cp(resumed) && !utf8::is_cjk_cp(resumed)) return false;
+    if (SentenceCommitter::is_tail_syntactically_incomplete(previous) ||
+        SentenceCommitter::has_internal_sentence_boundary(previous)) return false;
+    const auto [words, cjk] = count_sentence_units(previous);
+    return words >= 8 || cjk >= 14;
+}
+
+SentenceCommitUpdate SentenceCommitter::on_partial(const std::string& raw_live_text, double stream_audio_sec,
+                                                    bool quiet_tail) {
     const double abs_sec = base_time_sec_ + std::max(0.0, stream_audio_sec);
     const EchoStripResult er = resolve_echo_prefix(utf8::trim_start(raw_live_text));
     if (committed_text_.empty() && !soft_reset_tail_words_.empty()) stripped_echo_prefix_ = er.stripped_prefix;
     const std::string& live = er.cleaned_text;
-    if (live.empty()) return {{}, committed_text_, ""};
+    if (live.empty()) { prev_quiet_tail_ = false; return {{}, committed_text_, ""}; }
 
     const size_t base_off = utf8::starts_with(live, committed_text_) ? committed_text_.size() : 0;
     const double prev_ref = (prev_live_audio_sec_ > base_time_sec_) ? prev_live_audio_sec_ : base_time_sec_;
@@ -486,8 +511,16 @@ SentenceCommitUpdate SentenceCommitter::on_partial(const std::string& raw_live_t
     std::vector<CommittedSentence> newly;
     if (!prev_live_text_.empty() && utf8::starts_with(live, committed_text_)) {
         const size_t agreed_len = std::max(committed_text_.size(), word_safe_lcp_bytes(prev_live_text_, live));
-        const std::string agreed_tail = live.substr(committed_text_.size(), agreed_len - committed_text_.size());
+        std::string agreed_tail = live.substr(committed_text_.size(), agreed_len - committed_text_.size());
         auto confirmed = find_sentence_end_offsets(agreed_tail, live, committed_text_.size(), true, true);
+        if (confirmed.empty() && prev_quiet_tail_ && prev_ref < abs_sec &&
+            utf8::starts_with(prev_live_text_, committed_text_)) {
+            const auto prev = utf8::trim_end(prev_live_text_.substr(base_off));
+            if (confirms_paused_phrase(prev, live, base_off)) {
+                agreed_tail = prev;
+                confirmed.push_back(prev.size());
+            }
+        }
         bool from_comma = false;
         if (confirmed.empty()) {
             if (const size_t ce = find_long_clause_comma_end(agreed_tail, live, committed_text_.size()); ce > 0) {
@@ -542,6 +575,7 @@ SentenceCommitUpdate SentenceCommitter::on_partial(const std::string& raw_live_t
     }
 
     prev_live_text_ = live;
+    prev_quiet_tail_ = quiet_tail;
     prev_live_audio_sec_ = abs_sec;
     const std::string uncomm = utf8::starts_with(live, committed_text_)
                                    ? utf8::trim_start(live.substr(committed_text_.size()))

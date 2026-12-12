@@ -42,7 +42,8 @@ public:
     void seed_boundary_echo(const std::string& last_committed_sentence);
     std::string extract_live_preview_tail(const std::string& raw_live_text) const;
 
-    SentenceCommitUpdate on_partial(const std::string& raw_live_text, double stream_audio_sec);
+    SentenceCommitUpdate on_partial(const std::string& raw_live_text, double stream_audio_sec,
+                                    bool quiet_tail = false);
     SentenceCommitUpdate flush_final(const std::string& raw_final_text, double final_audio_sec);
 
 private:
@@ -56,6 +57,7 @@ private:
     double base_time_sec_ = 0.0, last_committed_end_sec_ = 0.0;
     double last_committed_boundary_est_sec_ = 0.0, last_committed_boundary_min_sec_ = 0.0, prev_live_audio_sec_ = 0.0;
     bool last_commit_was_terminal_ = false;
+    bool prev_quiet_tail_ = false;
     std::string committed_text_, stripped_echo_prefix_, prev_live_text_;
     std::vector<std::string> soft_reset_tail_words_;
     std::unordered_map<size_t, PunctObservation> first_seen_punct_map_;

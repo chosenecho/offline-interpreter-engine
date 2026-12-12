@@ -2,6 +2,12 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 5
+
+- Keep a confirmed sentence boundary when a phrase ending at a quiet gap is repeated with a revised comma. Adjust partial recognition timing and limit redundant re-encoding of overlapping audio.
+- Added per-step replay timings and an opt-in reference-boundary check for correctly recognized words that moved between sentences.
+- The local archive can include a separate ARM64 KleidiAI HAR. The packager checks its native libraries against a consuming HAP and excludes that HAP from the archive.
+
 ### Local revision 4
 
 - Added an isolated HarmonyOS test project for devices that prohibit shell executables. The four suites use private temporary files and require enabled assertions.
