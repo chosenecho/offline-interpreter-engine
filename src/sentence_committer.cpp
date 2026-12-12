@@ -471,6 +471,20 @@ std::string SentenceCommitter::extract_live_preview_tail(const std::string& raw_
 
 // A phrase ending in silence may be re-punctuated as speech resumes. Require
 // agreement through the last word, plus new speech beyond the punctuation.
+// A period at the end of a partial can be synthetic. Without a pause,
+// require an unchanged long sentence and another boundary beyond it.
+// Only release the common prefix. The new words can still be revised.
+static bool confirms_following_sentence(const std::string& previous, const std::string& live, size_t base) {
+    const auto end = base + previous.size();
+    if (previous.empty() || previous.back() != '.' || end >= live.size() ||
+        live.compare(base, previous.size(), previous) != 0) return false;
+    const auto next = skip_ws(live, end);
+    if (next == end || next == live.size() || live[next] < 'A' || live[next] > 'Z') return false;
+    return count_sentence_units(previous).first >= 8 &&
+           !SentenceCommitter::is_tail_syntactically_incomplete(previous) &&
+           SentenceCommitter::has_internal_sentence_boundary(live.substr(next));
+}
+
 static bool confirms_paused_phrase(const std::string& previous, const std::string& live, size_t base) {
     if (previous.empty() || base + previous.size() >= live.size()) return false;
     size_t dot = 0;
@@ -518,10 +532,11 @@ SentenceCommitUpdate SentenceCommitter::on_partial(const std::string& raw_live_t
         const size_t agreed_len = std::max(committed_text_.size(), word_safe_lcp_bytes(prev_live_text_, live));
         std::string agreed_tail = live.substr(committed_text_.size(), agreed_len - committed_text_.size());
         auto confirmed = find_sentence_end_offsets(agreed_tail, live, committed_text_.size(), true, true);
-        if (confirmed.empty() && prev_quiet_tail_ && prev_ref < abs_sec &&
+        if (confirmed.empty() && prev_ref < abs_sec &&
             utf8::starts_with(prev_live_text_, committed_text_)) {
             const auto prev = utf8::trim_end(prev_live_text_.substr(base_off));
-            if (confirms_paused_phrase(prev, live, base_off)) {
+            if ((prev_quiet_tail_ && confirms_paused_phrase(prev, live, base_off)) ||
+                confirms_following_sentence(prev, live, base_off)) {
                 agreed_tail = prev;
                 confirmed.push_back(prev.size());
             }

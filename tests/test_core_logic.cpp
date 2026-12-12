@@ -387,6 +387,29 @@ void test_sentence_committer_guards_and_soft_reset() {
     SentenceCommitter continuous;
     continuous.on_partial(phrase + ".", 4.2);
     assert(continuous.on_partial(phrase + ", according to the latest figures.", 5.7).committed.empty());
+    // A complete sentence repeated verbatim before another internal boundary
+    // can be released without committing any of the new, revisable speech.
+    const std::string repeated = "Perfect. Let us run the full benchmark suite on the phone before shipping.";
+    SentenceCommitter dialogue;
+    assert(dialogue.on_partial(repeated, 4.0).committed.empty());
+    auto handoff = dialogue.on_partial(repeated + " Agreed. I want.", 5.4);
+    assert(handoff.committed.size() == 1 && handoff.committed[0].text == repeated);
+    assert(dialogue.native_committed_prefix() == repeated);
+    assert(handoff.uncommitted_text == "Agreed. I want.");
+    auto revised_tail = dialogue.flush_final(repeated + " Agreed. I will check it.", 7.0);
+    assert(revised_tail.committed.size() == 1 && revised_tail.committed[0].text == "Agreed. I will check it.");
+    for (const auto& sample : std::vector<std::pair<std::string, std::string>>{
+             {repeated, repeated + " Agreed."}, {repeated, repeated + " Agreed. I."},
+             {repeated, repeated + " continuing the same idea."},
+             {repeated, repeated + " Dr. Smith is here."},
+             {repeated, repeated.substr(0, repeated.size()-1) + ", agreed. I want."},
+             {"We should finish.", "We should finish. Agreed. I want."},
+             {"We would like to prepare everything for the.", "We would like to prepare everything for the. Yes. We"},
+             {"The amount that we expect to spend is 3.", "The amount that we expect to spend is 3.5 percent. Next."}}) {
+        SentenceCommitter pending;
+        pending.on_partial(sample.first, 3.0);
+        assert(pending.on_partial(sample.second, 4.5).committed.empty());
+    }
     SentenceCommitter revised;
     revised.on_partial(phrase + ".", 4.2, true);
     assert(revised.on_partial("Our experiment showed no improvement in daily performance, sadly.", 5.7).committed.empty());
