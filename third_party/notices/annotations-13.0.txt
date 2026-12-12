@@ -1,0 +1,12 @@
+JetBrains Java annotations 13.0
+org.jetbrains:annotations:13.0
+Source archive: https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0-sources.jar
+SHA-256: 42a5e144b8e81d50d6913d1007b695e62e614705268d8cf9f13dbdc478c2c68e
+
+Copyright 2000-2009 JetBrains s.r.o.
+Copyright 2000-2012 JetBrains s.r.o.
+Copyright 2000-2013 JetBrains s.r.o.
+Copyright 2006 Sascha Weinreuter
+
+The artifact POM identifies the Apache License, Version 2.0.
+The license text is included in kotlin-2.2.10-LICENSE.txt in this directory.

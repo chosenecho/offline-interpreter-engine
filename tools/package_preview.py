@@ -12,13 +12,14 @@ import tempfile
 import zipfile
 
 from build import ROOT, TARGETS, check_elf
+from audit_preview import verify_directory
 
 ABI = "arm64-v8a"
 VERSION = "0.1.0-alpha"
 NAME = "offline-interpreter-engine"
 ANDROID = ROOT / "android/build/packages" / ABI
 AAR = ANDROID / f"{NAME}-{VERSION}.aar"
-APK = ANDROID / "sample-debug.apk"
+APK = ANDROID / "sample-release-unsigned.apk"
 HAR = ROOT / "harmony/build/offline-interpreter.har"
 HAP = ROOT / "harmony/sample/entry/build/default/outputs/default/entry-default-unsigned.hap"
 SYSTEM_LIBS = {
@@ -29,6 +30,17 @@ SYSTEM_LIBS = {
 
 def git(*args):
     return subprocess.check_output(["git", "-C", ROOT, *args]).decode().strip()
+
+
+def verify_runtime_lock(lock, sdk, notices, pin, ndk, ohos):
+    if (pin, ndk, ohos) != (lock["llamaCommit"], lock["ndk"], lock["ohosNative"]):
+        raise ValueError("Toolchain or llama.cpp revision differs from the release lock")
+    for name, checksum in lock["noticeSha256"].items():
+        if digest(notices / name) != checksum:
+            raise ValueError(f"Toolchain notice mismatch: {name}")
+    for name, checksum in lock["librarySha256"].items():
+        if sdk.get(name, {}).get("sha256") != checksum:
+            raise ValueError(f"Runtime binary mismatch: {name}")
 
 
 def verify_lib(data, abi, name):
@@ -133,6 +145,13 @@ def assemble(args, stage):
     for src, name in ((args.ndk / "NOTICE", "ndk.txt"), (args.ndk / "NOTICE.toolchain", "ndk-toolchain.txt"),
                       (args.ohos / "NOTICE.txt", "ohos-native.txt")):
         shutil.copy2(src, stage / "third_party/notices" / name)
+    lock = json.loads((stage / "source/third_party/mobile-runtime-lock.json").read_text(encoding="utf-8"))
+    ndk = (args.ndk / "source.properties").read_text(encoding="utf-8")
+    revision = re.search(r"(?m)^Pkg\.Revision\s*=\s*(\S+)", ndk)
+    ohos = json.loads((args.ohos / "oh-uni-package.json").read_text(encoding="utf-8"))
+    pin = (stage / "source/cmake/llama-revision.txt").read_text().strip()
+    verify_runtime_lock(lock, sdk, stage / "third_party/notices", pin,
+                        revision[1] if revision else "", ohos["version"])
     for platform, tool in [("android", args.ndk / "toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe"),
                            ("ohos", args.ohos / "llvm/bin/llvm-strip.exe")]:
         directory = stage / platform / ABI
@@ -163,7 +182,7 @@ def assemble(args, stage):
     subprocess.run([args.ohos / "llvm/bin/llvm-strip.exe", "--strip-all", "-o", validation, raw], check=True)
     check_elf(validation, ABI)
     test_module = inspect_elf(readelf, validation, "ohos", set())
-    inventory = {"sdkAndSample": sdk, "cli": cli,
+    inventory = {"sdkAndSample": sdk, "cli": cli, "runtimeLock": lock,
                  "validation": {validation.relative_to(stage).as_posix(): test_module},
                  "systemLibraries": {key: sorted(value) for key, value in SYSTEM_LIBS.items()}}
     (stage / "native-dependencies.json").write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
@@ -192,6 +211,7 @@ def main():
         stage = Path(tmp) / "preview"
         stage.mkdir()
         assemble(args, stage)
+        verify_directory(stage)
         stage.rename(output)
     print(output)
 

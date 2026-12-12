@@ -21,11 +21,14 @@ if ($Offline) { $options += '--offline' }
 if ($LASTEXITCODE) { throw 'AAR build failed' }
 $aar = Join-Path $out 'offline-interpreter-engine-0.1.0-alpha.aar'
 Copy-Item -LiteralPath "$PSScriptRoot/sdk/build/outputs/aar/sdk-release.aar" -Destination $aar -Force
-& $Gradle @options "-PsdkAar=$aar" ':sample:assembleDebug'
+$runtimeLock = (Resolve-Path "$PSScriptRoot/../third_party/mobile-runtime-lock.json").Path
+& $Gradle @options "-PsdkAar=$aar" "-PruntimeLock=$runtimeLock" ':sample:assembleDebug' ':sample:assembleRelease'
 if ($LASTEXITCODE) { throw 'Sample APK build failed' }
 $apk = Join-Path $out 'sample-debug.apk'
 Copy-Item -LiteralPath "$PSScriptRoot/sample/build/outputs/apk/debug/sample-debug.apk" -Destination $apk -Force
-foreach ($file in @($aar, $apk)) {
+$unsigned = Join-Path $out 'sample-release-unsigned.apk'
+Copy-Item -LiteralPath "$PSScriptRoot/sample/build/outputs/apk/release/sample-release-unsigned.apk" -Destination $unsigned -Force
+foreach ($file in @($aar, $apk, $unsigned)) {
     $archive = [IO.Compression.ZipFile]::OpenRead($file)
     try {
         $root = if ($file -eq $aar) { 'jni' } else { 'lib' }

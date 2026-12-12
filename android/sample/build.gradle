@@ -15,3 +15,24 @@ android {
 dependencies {
     implementation files(providers.gradleProperty('sdkAar').getOrElse('../sdk/build/outputs/aar/sdk-release.aar'))
 }
+
+// The standalone sample can also be copied without the repository's release tooling.
+if (providers.gradleProperty('runtimeLock').isPresent()) {
+    def lock = new groovy.json.JsonSlurper().parse(file(providers.gradleProperty('runtimeLock').get()))
+    def expected = lock.upstreamSha256.findAll { uri, hash -> uri.endsWith('.jar') }
+        .collectEntries { uri, hash -> [(uri.tokenize('/').last()): hash] }
+    def verifyRuntime = tasks.register('verifySampleRuntime') {
+        def runtime = configurations.named('releaseRuntimeClasspath')
+        inputs.files(runtime)
+        doLast {
+            def jars = runtime.get().files.findAll { it.name.endsWith('.jar') }
+            if (jars.size() != expected.size() || jars.collect { it.name }.toSet() != expected.keySet())
+                throw new GradleException("Unexpected sample runtime dependencies")
+            jars.each { jar ->
+                def hash = java.security.MessageDigest.getInstance('SHA-256').digest(jar.bytes).encodeHex().toString()
+                if (hash != expected[jar.name]) throw new GradleException("Runtime mismatch: ${jar.name}")
+            }
+        }
+    }
+    tasks.matching { it.name == 'preReleaseBuild' }.configureEach { dependsOn verifyRuntime }
+}

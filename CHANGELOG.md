@@ -2,6 +2,12 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 7
+
+- Remapped local paths in mobile Release builds. The archive now includes unsigned APK and HAP samples. Local Android development builds still produce a debug APK.
+- Pinned mobile prebuilt runtime hashes, toolchain notices, sample runtime JARs and the optional KleidiAI source tree.
+- Added a recursive package audit for unexpected files, signatures, local paths and checksum mismatches.
+
 ### Local revision 6
 
 - Fixed a recursive lock and unreleased renderers during interrupted HarmonyOS playback. Report muted output to the host and bound stalled buffer drains.

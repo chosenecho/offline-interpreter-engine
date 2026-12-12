@@ -1,0 +1,24 @@
+{
+  "llamaCommit": "0a59041a37667478c8dd35f5b37ed264455372ef",
+  "kleidiKaiTreeSha256": "e9ded98845f6313a2bda68e28ebe5cb39d22887cb03f4e2a942cf5120cb56bfe",
+  "ndk": "30.0.16248370",
+  "ohosNative": "26.0.1.130",
+  "noticeSha256": {
+    "ndk.txt": "a3c12eee897f63991da71464b690433a15d0d74a508ce0e275436279bdcaff58",
+    "ndk-toolchain.txt": "6b8633011d874b75629180e60de13ebfd546a10e56dc7d0380a35f6609f30617",
+    "ohos-native.txt": "08f1c8c278da911c9e843590a29690631372efa940e86e54ddbc804b7d01915f"
+  },
+  "librarySha256": {
+    "android/arm64-v8a/libonnxruntime.so": "999ecfdb5b5a13e4097487773b6d71ce8a075408a237daab072e8f5e817bd78e",
+    "ohos/arm64-v8a/libonnxruntime.so": "f9fd9080a10f2b93323d597225fbaa63d06f93b384bdfdd7285db9a9115fcc2b",
+    "ohos/arm64-v8a/libc++_shared.so": "f9e10eb9b8b560bd82d72a46882a2810ae2bd9d884e39d6db248f343d23649f6",
+    "ohos/x86_64/libonnxruntime.so": "80abf5a65b6f07977b7d994d79bf5dd380e3db51a947fc571c872c631331c18b",
+    "ohos/x86_64/libc++_shared.so": "6ff51f393a5ecdfc5d96e83924b596886bc5682903ff4f19e406b81f681f69f9"
+  },
+  "upstreamSha256": {
+    "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar": "04a4617a9c797cf49225595e45b5546081cb34c86ac817581141577d3b7dbfe2",
+    "https://github.com/ARM-software/kleidiai/releases/download/v1.32.0/kleidiai-v1.32.0-src.tar.gz": "a48d373e7c5d721a0aecbf5ddaf0bdf245bc8064e6b84086f13db0e102b553a6",
+    "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10.jar": "9c67cc79efd6b9215b49d2a4308f5f3433537376c7c88e89bdd6729bd096e61a",
+    "https://repo.maven.apache.org/maven2/org/jetbrains/annotations/13.0/annotations-13.0.jar": "ace2a10dc8e2d5fd34925ecac03e4988b2c0f851650c94b8cef49ba1bd111478"
+  }
+}

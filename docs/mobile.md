@@ -17,7 +17,7 @@ Invoke-WebRequest -Uri $url -OutFile out/ort.aar
 ./android/build_sdk.ps1 -NativeDir "out/android/$abi/Release" -Ndk $ndk -OrtAar out/ort.aar -Abi $abi
 ~~~
 
-Gradle 校验原始运行库 AAR 的 SHA-256。输出位于 `android/build/packages/<ABI>/`，包括仅含该 ABI 的 SDK 和引用该 SDK 构建的调试 APK。切换到模拟器时两次构建均使用 `x86_64`。如有缓存可加 `-Offline`。
+Gradle 校验原始运行库 AAR 和 Release 示例运行时两个 JAR 的 SHA-256。输出位于 `android/build/packages/<ABI>/`，包括仅含该 ABI 的 SDK、引用该 SDK 的本地调试 APK 和未签名 Release APK。预览包只收录未签名 APK。切换到模拟器时两次构建均使用 `x86_64`。如有缓存可加 `-Offline`。
 
 将 AAR 放进应用模块的 libs 目录，在 Gradle 中加入 `implementation files('libs/offline-interpreter-engine-0.1.0-alpha.aar')`。使用 Kotlin，避免重复引入同名 ONNX Runtime 库。仅托管模式需要应用声明和动态申请 RECORD_AUDIO。
 

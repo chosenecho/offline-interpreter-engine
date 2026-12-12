@@ -11,6 +11,17 @@ option(OFFLINE_AI_BUILD_CLI "Build the offline replay CLI" OFF)
 option(OFFLINE_AI_BUILD_HARMONY "Build HarmonyOS N-API adapter" OFF)
 set(LLAMA_CPP_DIR "" CACHE PATH "Clean pinned llama.cpp checkout")
 
+# Assertions and diagnostics embed __FILE__ even in stripped mobile binaries.
+# Apply the maps before adding llama.cpp so its static libraries use them too.
+if((ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "OHOS") AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options(
+        "$<$<CONFIG:Release>:-ffile-prefix-map=${CMAKE_CURRENT_SOURCE_DIR}/=offline-interpreter-engine/>"
+        "$<$<CONFIG:Release>:-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}/=build/>")
+    if(LLAMA_CPP_DIR)
+        add_compile_options("$<$<CONFIG:Release>:-ffile-prefix-map=${LLAMA_CPP_DIR}/=llama.cpp/>")
+    endif()
+endif()
+
 if(ENABLE_LLAMA_CPP)
     include(cmake/llama.cmake)
 elseif(NOT OFFLINE_AI_BUILD_TESTS OR OFFLINE_AI_BUILD_CLI OR OFFLINE_AI_BUILD_HARMONY OR NOT CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)

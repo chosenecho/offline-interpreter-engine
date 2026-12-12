@@ -11,14 +11,16 @@
 | offline-interpreter-engine-0.1.0-alpha.aar | Android ARM64 SDK。使用示例见 source/android/sample |
 | offline-interpreter.har | HarmonyOS ARM64 和 x86_64 SDK。使用示例见 source/harmony/sample |
 | kleidiai/offline-interpreter.har（可选） | 仅供已确认支持 dotprod、FP16、i8mm、BF16 的 ARM64 鸿蒙设备。同一应用只选一份 HAR，未知设备使用根目录通用版 |
-| samples/ | Android 调试 APK 与未签名 HarmonyOS HAP，后者安装前需要本地签名 |
+| samples/ | 未签名的 Android Release APK 和 HarmonyOS HAP，均需本地签名。调试 APK 由 Android 构建脚本在开发机生成 |
 | validation/ohos/arm64-v8a/ | 仅供测试的原生库。可生成独立鸿蒙测试工程，无需模型或麦克风权限 |
 | android/arm64-v8a/、ohos/arm64-v8a/ | 对应平台的回放 CLI、PCM 示例、测试程序及 ONNX Runtime 动态库 |
 | native-dependencies.json | SDK 与命令行程序的动态库依赖和哈希。鸿蒙回放需保留 libonnxruntime.so 同目录的 libc++_shared.so |
 | SHA256SUMS | 包内文件 SHA-256 清单。检查时保留原始换行 |
 | LICENSE、THIRD_PARTY_NOTICES.md、third_party/notices/ | 自研 MIT 许可、第三方清单和工具链声明。清单内源码链接从 source/ 打开 |
 
-在包根目录使用 PowerShell 校验。建议先校验，再在工作副本中构建。
+在包根目录执行 `python -B source/tools/audit_preview.py .` 可核对完整文件清单，并检查嵌套包中的签名、私有文件和本地构建路径。也可以从受信任的源码仓库执行 `python -B tools/audit_preview.py <预览包.zip>`。包内哈希用于检查完整性，来源需另行确认。
+
+仅检查清单列出的文件时，在包根目录使用 PowerShell。建议先校验，再在工作副本中构建。
 
 ~~~powershell
 Get-Content SHA256SUMS | ForEach-Object {
