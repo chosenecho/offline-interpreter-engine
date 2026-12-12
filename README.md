@@ -1,10 +1,35 @@
+<img src="harmony/sample/AppScope/resources/base/media/icon.svg" width="54" alt="">
+
 # offline-interpreter-engine
 
-[中文接入指南](README.zh-CN.md) · [C API](include/offline_interpreter.h) · [Validation](docs/validation.md) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+[中文](README.zh-CN.md) · [Release notes and roadmap](CHANGELOG.md) · [C API](include/offline_interpreter.h) · [Integration guide](docs/mobile.md) · [Test results](docs/validation.md)
 
-An offline speech interpreter for HarmonyOS and Android. A C++17 session handles voice activity detection, streaming recognition, speaker attribution, self-voice suppression, translation and optional speech synthesis. The host can provide PCM or use platform audio. Models are provisioned separately.
+Stream English or Mandarin speech into bilingual subtitles and optional translated audio on HarmonyOS and Android. Recognition, speaker attribution, translation and synthesis run on the device once you supply the model files.
 
-**0.1.0-alpha is under development.** The local preview includes a separate [HarmonyOS test project generator](docs/mobile.md#鸿蒙签名测试应用). Four native suites passed on one HarmonyOS phone. The original app also played translated speech over Bluetooth. Android hardware, routing changes, sustained operation and distribution checks remain open. See the [device results and latency limits](docs/validation.md).
+**v0.1.0-alpha · local developer preview.** The SDKs and samples build on both platforms. One HarmonyOS phone has partial coverage. Android hardware, sustained mobile playback and headset disconnection still need testing. See [known issues](CHANGELOG.md#known-issues) before trying live audio.
+
+## Choose a starting point
+
+| What you want to try | Start here |
+| --- | --- |
+| Compile the core without models or a phone | Run the three commands below on Linux or WSL |
+| Feed audio from your own recorder | Follow the [C++ example](examples/pcm.cpp) and [session contract](docs/api.md) |
+| Use microphone capture and playback | Build the [Android AAR sample](android/sample) or [HarmonyOS HAR sample](harmony/sample) |
+| Translate a recording | [Build the replay client](#build-a-replay-client), then [prepare the models](models/README.md) |
+
+From the engine root, use CMake 3.20+, a C++17 compiler and a native build tool. This checks session logic without downloading weights or compiling the decoder.
+
+~~~sh
+cmake -S . -B out/logic -DENABLE_LLAMA_CPP=OFF -DOFFLINE_AI_BUILD_TESTS=ON
+cmake --build out/logic --parallel 3
+ctest --test-dir out/logic --output-on-failure --timeout 180
+~~~
+
+## How audio moves through the engine
+
+The Kotlin and ArkTS SDKs wrap a shared C++17 core. Voice activity detection segments speech, Qwen3-ASR transcribes it and CAM++ associates speakers. The session can suppress an enrolled speaker. Hy-MT3 produces translated text. Optional Matcha and Vocos synthesis returns audio associated with the subtitle ID.
+
+For external audio, the C API accepts 16 kHz mono float samples in the range −1 to 1. The file example converts PCM16 little-endian input for you. For managed audio, the host handles permissions and app lifecycle. The SDK manages capture and playback. The pinned [model set](models/manifest.json) takes about 2.22 GB for subtitles or 2.36 GB with speech synthesis, plus cache space.
 
 ## Get the source
 
@@ -34,13 +59,13 @@ ctest --test-dir out/host --output-on-failure --timeout 180
 python3 -m unittest discover -s tests -p 'test_*.py'
 ~~~
 
-For model-free logic tests, use a separate build directory with `-DENABLE_LLAMA_CPP=OFF -DOFFLINE_AI_BUILD_TESTS=ON` and leave the CLI disabled. This configuration cannot decode or translate speech.
-
 ## Run with weights
 
 Prepare the [model files](models/README.md). Make a compatible CPU runtime available as `libonnxruntime.so` on the library search path. The loader requests C API 16. The Linux test used ONNX Runtime 1.22.1. Supply 16 kHz mono PCM16 little-endian audio. Use a fresh output path.
 
 After exporting Qwen3-ASR into `out/export`, run `python3 tools/prepare_models.py out/models --asr-dir out/export --tts --download` to fetch missing sources and verify the complete set. Omit `--download` for an offline cache. Use a new destination. See [offline validation](docs/validation.md) for the Linux network isolation and cache checks.
+
+On Windows, `python tools/generate_fixtures.py out/fixtures` uses Windows PowerShell, an English SAPI voice and FFmpeg to generate the example inputs and references. The second voice uses a pitch shift. These are repeatability checks, not a representative voiceprint dataset. For your own recording, replace the input path in both commands. Skip the scorer if you have no reference annotations.
 
 ~~~sh
 export LD_LIBRARY_PATH="$PWD/out/runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -56,8 +81,6 @@ For a [paired speaker filter test](docs/mobile.md#声纹过滤对照测试), enr
 
 Use [continuous replay](docs/mobile.md#连续回放) to exercise one session for 30 minutes. The report records progress and memory samples without saving speech or text. The optional [HarmonyOS validation app](docs/mobile.md#鸿蒙应用内静音回放) runs these checks on devices that disallow CLI execution from temporary storage.
 
-On Windows, `python tools/generate_fixtures.py out/fixtures` uses Windows PowerShell, an English SAPI voice and FFmpeg to generate the example inputs and references. The second voice uses a pitch shift. These are repeatability checks, not a representative voiceprint dataset.
-
 The CLI accepts PCM or WAV and paces input by default. Use `--fast` for functional checks only. `--expect-silence` requires zero turns. Without `--output`, metrics go to stdout. Reports contain speech content. The CLI does not play audio. For an actual PCM callback see [examples/pcm.cpp](examples/pcm.cpp).
 
 ## Mobile integration
@@ -68,6 +91,4 @@ The CLI accepts PCM or WAV and paces input by default. Use `--fast` for function
 
 The app supplies local files, permission prompts, foreground operation and storage policies. Model loading may create optimized graph caches next to the source files. Never transfer optimized caches between devices. Treat transcripts, logs and voiceprints as private.
 
-## Contributing and license
-
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [CHANGELOG.md](CHANGELOG.md). Original engine code is available under [MIT](LICENSE). Third-party files and model weights have their own terms.
+See the [contribution guide](CONTRIBUTING.md). The original engine is [MIT licensed](LICENSE). [Third-party components and models](THIRD_PARTY_NOTICES.md) have separate terms.

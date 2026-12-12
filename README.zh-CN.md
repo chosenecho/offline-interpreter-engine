@@ -1,14 +1,35 @@
+<img src="harmony/sample/AppScope/resources/base/media/icon.svg" width="54" alt="">
+
 # offline-interpreter-engine
 
-[English](README.md) · [接口约定](docs/api.md) · [移动端构建](docs/mobile.md) · [验证记录](docs/validation.md)
+[English](README.md) · [版本说明与路线图](CHANGELOG.md#中文概览) · [接口约定](docs/api.md) · [移动端构建](docs/mobile.md) · [验证记录](docs/validation.md)
 
-面向 HarmonyOS 和 Android 的端侧离线同传引擎。C++17 核心负责断句、流式识别、声纹过滤、说话人区分、翻译和可选播报。应用可以交给 SDK 采集和播放，也可以传入单声道 PCM 并接收字幕和合成音频。
+在 HarmonyOS 和 Android 上进行中英双向听译。应用可实时显示双语字幕，也可播放译音。模型准备好后，识别、说话人区分、翻译和合成都在设备上运行。
 
-**当前为 0.1.0-alpha 开发构建。** 首批验收方向是中英听译。鸿蒙手机通过四组原生测试，原应用完成蓝牙耳机实听。Android 真机、断连保护、持续运行和分发核对仍待完成。SDK 不含权重。无需模型可先运行[鸿蒙签名测试应用](docs/mobile.md#鸿蒙签名测试应用)，再查看[真机延迟与限制](docs/validation.md)。
+**v0.1.0-alpha · 本地开发者预览。** 两端 SDK 与示例已构建。鸿蒙有一台手机完成部分验证，Android 真机、双端持续播放及耳机断连仍待验证。试用前请阅读[已知问题](CHANGELOG.md#中文概览)。
 
-用[声纹过滤对照测试](docs/mobile.md#声纹过滤对照测试)核对有标注的双人对话。工具按参考句检查合成音频回调，无需打开麦克风或扬声器。
+## 选择接入方式
 
-[连续回放](docs/mobile.md#连续回放)可检查单个会话的译文、音频回调和内存变化。鸿蒙设备若禁止执行临时文件，可生成[带回放功能的测试应用](docs/mobile.md#鸿蒙应用内静音回放)。
+| 想先验证什么 | 从这里开始 |
+| --- | --- |
+| 不接手机、不准备模型，先跑通核心逻辑 | 在 Linux 或 WSL 中执行下方三条命令 |
+| 已有自己的采集或音频文件 | 参考 [C++ 示例](examples/pcm.cpp)和[会话约定](docs/api.md) |
+| 让 SDK 管理麦克风和播放 | 参考 [Android AAR 示例](android/sample)或[鸿蒙 HAR 示例](harmony/sample) |
+| 用一段录音生成译文 | [构建回放程序](README.md#build-a-replay-client)，再[准备模型](models/README.md) |
+
+在独立仓库根目录运行。需要 CMake 3.20 以上版本、C++17 编译器和本机构建工具。此配置关闭解码和翻译，只验证逻辑。
+
+~~~sh
+cmake -S . -B out/logic -DENABLE_LLAMA_CPP=OFF -DOFFLINE_AI_BUILD_TESTS=ON
+cmake --build out/logic --parallel 3
+ctest --test-dir out/logic --output-on-failure --timeout 180
+~~~
+
+## 音频如何变成译文
+
+Kotlin 和 ArkTS SDK 共用 C++17 核心。引擎检测语音边界，使用 Qwen3-ASR 识别语音、CAM++ 区分说话人。注册本人声纹后可开启过滤。Hy-MT3 生成译文，按需由 Matcha 和 Vocos 合成语音。应用通过字幕卡 ID 将译音与文字对应起来。
+
+外部音频模式下，C 接口接收 16 kHz 单声道、范围为 −1 到 1 的浮点采样。文件示例会将 PCM16 小端音频转换为浮点。托管模式下，应用负责权限和生命周期，SDK 负责采集及播放。当前只验证[一套模型](models/manifest.json)，字幕模式约需 2.22 GB，含语音合成约需 2.36 GB，另需缓存空间。
 
 ## 单独获取源码
 
@@ -24,7 +45,7 @@
 
 ## 从源码开始
 
-1. 在引擎根目录按 [构建命令](README.md#build-a-replay-client)拉取并锁定 llama.cpp。原应用仓库中的引擎根目录为 `native-core/`。
+1. 在独立仓库根目录按[构建命令](README.md#build-a-replay-client)获取指定版本的 llama.cpp 并构建回放程序。
 2. 按[模型清单](models/README.md)准备权重。在 Linux 或 WSL 下，将 ONNX Runtime CPU 库以 `libonnxruntime.so` 文件名放入 `out/runtime/`。宿主验证用过 1.22.1，引擎请求 C API 16。
 3. 在 Windows 运行 `python tools/generate_fixtures.py out/fixtures`，使用英语 SAPI 语音和 FFmpeg 生成单人、双人音频与参考标注。也可以提供自己的 16 kHz 单声道 PCM16 小端音频。
 4. 运行 [CLI 和 PCM 示例](README.md#run-with-weights)。CLI 使用实时节奏回放并输出逐句 JSON，PCM 示例每 20 毫秒送入一帧，打印事件并统计合成采样点。
@@ -45,5 +66,7 @@
 | 7 | 要求合成但未产生成功的语音片段 |
 
 评分工具读取 `*.metrics.json` 和同名 `*.ref.json`。使用 `--save-baseline BASE.json` 保存基线，后续用 `--baseline BASE.json` 比较。只有 `--gate` 会按指定阈值设置失败退出码。没有参考标注时，识别和说话人错误率显示为未测。
+
+可用[声纹对照](docs/mobile.md#声纹过滤对照测试)和[连续回放](docs/mobile.md#连续回放)检查音频回调。限制命令行程序执行的鸿蒙手机可使用[回放测试应用](docs/mobile.md#鸿蒙应用内静音回放)。
 
 自研代码采用 [MIT](LICENSE)。第三方运行库、源码和权重单独管理，详见[第三方说明](THIRD_PARTY_NOTICES.md)。请勿将含有私人发言、声纹或个人路径的日志及报告提交到仓库。

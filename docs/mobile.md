@@ -4,7 +4,7 @@
 
 ## 从预览包生成独立工程
 
-使用可信的引擎 ZIP 和 Python 3.10 以上版本。第七版本地预览包可作为输入，生成工具位于独立仓库。工具校验文件集合和哈希，在新目录写入两个示例工程、SDK、模型准备工具和第三方声明。目标目录已存在时停止。请在构建前核对哈希，构建过程会增加本地文件。
+使用可信的引擎 ZIP 和 Python 3.10 以上版本。请使用与预览包内 `REVISION` 对应的独立仓库工具，或从包内 `source/` 目录运行。工具校验文件集合和哈希，在新目录写入两个示例工程、SDK、模型准备工具和第三方声明。目标目录已存在时停止。请在构建前核对哈希，构建过程会增加本地文件。
 
 ~~~powershell
 python -B tools/prepare_samples.py ./preview.zip out/consumers
@@ -78,7 +78,7 @@ try {
 
 ## 单独核对移动端声明
 
-第九版本地构建将 UTF-8 文本 `offline_interpreter_notices.txt` 放进 SDK 和示例。Android 使用 assets，鸿蒙使用 rawfile。SDK 构建时会重新读取文件，打包时还会核对应用中保留的副本。可用打包时同一套 NDK 和鸿蒙原生 SDK 核对自己的应用。详情见[第三方清单](../THIRD_PARTY_NOTICES.md#mobile-notice-delivery-and-provenance)。
+打包脚本将 UTF-8 文本 `offline_interpreter_notices.txt` 放进 SDK 和示例。Android 使用 assets，鸿蒙使用 rawfile。SDK 构建时会重新读取文件，打包时还会核对应用中保留的副本。可用打包时同一套 NDK 和鸿蒙原生 SDK 核对自己的应用。详情见[第三方清单](../THIRD_PARTY_NOTICES.md#mobile-notice-delivery-and-provenance)。
 
 ~~~powershell
 python -B tools/mobile_notices.py android $ndk --verify android/build/packages/arm64-v8a/offline-interpreter-engine-0.1.0-alpha.aar android/build/packages/arm64-v8a/sample-release-unsigned.apk
@@ -150,7 +150,7 @@ try { devecocli build --modules entry } finally { Pop-Location }
 
 ### 鸿蒙应用内静音回放
 
-部分真机禁止执行临时目录中的 CLI。使用第十二版或之后同一提交的测试库和生成器，可以在没有录音、联网权限的测试 HAP 内运行真实模型。它只处理应用私有目录中的合成 PCM。选择普通版时仍然只执行上述四组测试。
+部分真机禁止执行临时目录中的 CLI。使用同一预览包中的测试库和生成器，可以在没有录音、联网权限的测试 HAP 内运行真实模型。它只处理应用私有目录中的合成 PCM。选择普通版时仍然只执行上述四组测试。
 
 从干净源码构建时，先按照前文准备 `harmony/sdk/libs/arm64-v8a` 和 `out/ohos/arm64-v8a/Release`。从 SDK ZIP 构建时，改用 [START_HERE](../START_HERE.md) 中的路径。将包名改成测试签名对应的独立调试包名，参数在生成和传输时须保持一致。
 

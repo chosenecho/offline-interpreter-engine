@@ -1,6 +1,48 @@
 # Changelog
 
-## 0.1.0-alpha · Local preview, unreleased
+## v0.1.0-alpha · Unreleased developer preview
+
+Stream English and Mandarin through one offline session. Use the C interface for external PCM, or integrate the Kotlin AAR or ArkTS HAR for managed audio. The session returns bilingual subtitles, speaker information and optional translated audio. The first preview supports one [pinned model set](models/README.md).
+
+| Artifact | Use | Contents |
+| --- | --- | --- |
+| Source ZIP | Build or audit the engine | C++17 core, bindings, samples, tests, model manifest and notices |
+| SDK ZIP | Integrate local builds | Android ARM64 AAR, HarmonyOS ARM64 and x86_64 HAR, source, CLI and unsigned examples |
+| Samples ZIP | Try both mobile projects | Separate Android and HarmonyOS projects with their SDKs included |
+
+**Local only.** No public binaries are available. The two binary bundles still require [distribution review](THIRD_PARTY_NOTICES.md#mobile-notice-delivery-and-provenance). Weights and voice data are separate. The preview API and package layout may change.
+
+### Known issues
+
+- **HarmonyOS** · A phone passed four native suites and three single-speaker subtitle runs. Two of three dialogue runs passed the 5.4 s P90 subtitle limit. One measured 5.619 s. A later segmentation fix awaits a device retest. The phone's ASR decoder differs from the pinned file.
+- **Audio** · Automatic Chinese playback was clear in a Bluetooth headset. A report of foreign-sounding Chinese during manual replay remains unresolved. Speaker fallback on disconnect has yet to be ruled out. Use subtitles only when private playback is essential.
+- **Android** · An x86_64 emulator passed the native suites. Full inference there did not complete. ARM64 phone validation is pending.
+- **Performance** · A development build completed 30 minutes of host PCM replay with audio callbacks for all 342 translated card IDs. A separate 127-second run used the source included in the SDK bundle. Neither measures audible latency or sustained mobile playback. See [validation details](docs/validation.md).
+
+### 中文概览
+
+本版提供中英离线同传、说话人区分、本人声纹过滤和可选译音。自研代码采用 [MIT](LICENSE)。[源码包](README.zh-CN.md#单独获取源码)可独立构建，SDK 和示例包均含第三方二进制，分发范围仍待核对。模型与音频单独准备。三个包目前均为本地候选。
+
+| 已知问题 | 试用建议 |
+| --- | --- |
+| 鸿蒙手机单人字幕 3/3 通过，双人 2/3 通过，一轮 P90 为 5619 毫秒，超过 5400 毫秒目标。手机解码器与清单有差异 | 记录模型哈希和应用版本。断句修正仍需真机复测 |
+| 蓝牙自动播报已实听。手动重播中文听似外语的反馈尚未定位，断连后是否外放仍待确认 | 需要确保隐私时请使用仅字幕模式 |
+| Android 模拟器通过四组原生测试，完整推理未跑完，缺 ARM64 真机结果 | 优先验证模型加载、音频路由和长时间运行 |
+| 主机开发构建连续回放 30 分钟，342 张译文卡均收到音频回调。SDK 包内源码另测 127 秒 | [主机结果](docs/validation.md)无法证明手机首音延迟和持续播放表现 |
+
+### Roadmap / 后续计划
+
+These are proposed priorities. Dates and API stability are open.
+
+| Target | Focus | 重点 |
+| --- | --- | --- |
+| v0.2.0 | Physical devices and audio correctness | 双端真机验证、中文重播、耳机断连和持续播放 |
+| v0.3.0 | Measured mobile performance | 测量并优化首音延迟、内存和耗电 |
+| v1.0.0 | Stable integration contract | 稳定 API、兼容性约定和升级指南 |
+
+<details>
+<summary>Development history / 内部构建记录</summary>
+
 
 ### Local revision 12
 
@@ -71,3 +113,5 @@
 - Added native tests, device runners and independent build checks. See [validation results and outstanding release checks](docs/validation.md).
 
 The public API and package layout may change during the preview. Model weights are provisioned separately.
+
+</details>
