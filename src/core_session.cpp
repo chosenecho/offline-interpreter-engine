@@ -13,6 +13,7 @@
 #include "offline_ai/audio_dsp.h"
 #include "offline_ai/platform_hooks.h"
 #include "offline_ai/utf8_utils.h"
+#include "partial_timing.h"
 
 namespace offline_ai {
 
@@ -23,7 +24,6 @@ constexpr size_t kMaxSegmentQueue = 6;
 constexpr size_t kFirstStreamHopSamples = 32000;        // 2.0s (exact 200-frame block 0)
 constexpr size_t kConfirmStreamHopSamples = 16000;      // 1.0s
 constexpr size_t kWarmConfirmStreamHopSamples = 24000;  // 1.5s
-constexpr size_t kEncBlockSamples = 32000;              // 2.0s == kStreamEncoderWindowFrames
 constexpr int64_t kAudioLevelEmitIntervalMs = 100;
 constexpr int64_t kPreviewUpsertThrottleMs = 120;
 constexpr size_t kSoftResetMinCarrySamples = 2400;      // 150ms
@@ -1054,8 +1054,7 @@ size_t CoreSession::current_partial_hop_samples_locked(const LiveUtteranceState&
                            mt_in_flight_ == 0 && !tts_synth_in_flight_.load(std::memory_order_acquire);
         return warm && !spare ? kWarmConfirmStreamHopSamples : kConfirmStreamHopSamples;
     }
-    const size_t rem = kEncBlockSamples - ((live.pushed_samples + live.pending_carry_samples) % kEncBlockSamples);
-    size_t aligned = rem >= 16000u ? rem : (rem + kEncBlockSamples);
+    size_t aligned = detail::aligned_partial_hop(live.pushed_samples, live.pending_carry_samples, warm);
     if (warm && mt_in_flight_ > 0 && aligned < 40000u) aligned += 16000u;
     return aligned;
 }
@@ -1083,7 +1082,7 @@ void CoreSession::maybe_kick_live_partial() {
         if (new_pending < hop) {
             // Block alignment can postpone the next update by almost three seconds
             // after a confirmation. Probe a quiet gap without forcing an endpoint.
-            if (hop <= kEncBlockSamples || new_pending < kSampleRate ||
+            if (hop <= detail::kEncoderBlock || new_pending < kSampleRate ||
                 new_pending + kSampleRate / 2 > hop) return;
             // A translation may occupy the CPU for the whole gap. Remember it
             // for at most a second, without treating resumed speech as silence.
@@ -1277,6 +1276,7 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
     std::shared_ptr<Qwen3AsrEngine> asr_ref;
     std::vector<float> delta;
     bool recent_pause = false;
+    size_t carry_samples = 0;
     std::string locked_lang, hotwords_csv;
     int64_t stream_id = 0;
     const int64_t epoch = live->run_epoch, rec_serial = live->record_serial;
@@ -1297,7 +1297,8 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
         if (live->ended || !owns_record_locked(epoch, rec_serial)) return;
         delta = std::move(live->pending_pcm);
         live->pending_pcm.clear();
-        recent_pause = recent_quiet_probe_16k(delta.size(), live->pending_carry_samples,
+        carry_samples = live->pending_carry_samples;
+        recent_pause = recent_quiet_probe_16k(delta.size(), carry_samples,
                                               live->quiet_at_pending_samples);
         live->quiet_at_pending_samples = 0;
         live->pending_carry_samples = 0;
@@ -1353,7 +1354,8 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
             replay_tel_.partials.push_back({
                 live->segment_id,
                 live->started_at_ms - origin + samples_to_ms(live->stream_base_sample + live->pushed_samples),
-                t0 - origin, t0 + asr_ms - origin, samples_to_ms(delta.size()), upd.committed.size(),
+                t0 - origin, t0 + asr_ms - origin, samples_to_ms(delta.size()), samples_to_ms(carry_samples),
+                upd.committed.size(),
                 SentenceCommitter::has_internal_sentence_boundary(upd.uncommitted_text),
                 !upd.uncommitted_text.empty() && !SentenceCommitter::is_tail_syntactically_incomplete(upd.uncommitted_text),
                 quiet_tail, recent_pause
@@ -2711,7 +2713,8 @@ std::string CoreSession::build_replay_metrics_json(
         if (i) partials << ',';
         partials << "{\"segmentId\":" << p.segment_id << ",\"inputEndMs\":" << p.input_end_ms
                  << ",\"startRelMs\":" << p.start_ms << ",\"doneRelMs\":" << p.done_ms
-                 << ",\"deltaMs\":" << p.delta_ms << ",\"committed\":" << p.committed
+                 << ",\"deltaMs\":" << p.delta_ms << ",\"carryMs\":" << p.carry_ms
+                 << ",\"committed\":" << p.committed
                  << ",\"internalBoundary\":" << (p.internal_boundary ? "true" : "false")
                  << ",\"completeTail\":" << (p.complete_tail ? "true" : "false")
                  << ",\"quietTail\":" << (p.quiet_tail ? "true" : "false")

@@ -16,6 +16,7 @@
 #include "offline_ai/transcript_assembler.h"
 #include "offline_ai/utf8_utils.h"
 #include "offline_ai/vad_endpoint.h"
+#include "../src/partial_timing.h"
 
 using namespace offline_ai;
 
@@ -329,6 +330,29 @@ void test_campp_sliding_window_and_sentence_split() {
     SpeakerAnalysis long_b{1, {0, 1, 0, 0}, std::nullopt, 2.0f, 0.0f, false, 10};
     assert(SpeakerSwitchAnalyzer::should_split_sentence_card(true, clusterer, "A", long_b));
     std::cout << "[PASS] test_campp_sliding_window_and_sentence_split\n";
+}
+
+void test_partial_hop_after_reset() {
+    using offline_ai::detail::aligned_partial_hop;
+    // 2.91, 3.07 and 3.15 seconds of carried PCM in the two-speaker replay.
+    assert(aligned_partial_hop(0, 2910 * 16, false) == 1090 * 16);
+    assert(aligned_partial_hop(0, 3070 * 16, false) == 1000 * 16);
+    assert(aligned_partial_hop(0, 3150 * 16, false) == 1000 * 16);
+    assert(aligned_partial_hop(0, 3000 * 16, false) == 1000 * 16);
+    assert(aligned_partial_hop(0, 3000 * 16 + 1, false) == 1000 * 16);
+
+    // Do not change steady-state, short overlap or warm-device pacing.
+    for (size_t n = 0; n <= 5 * 16000; ++n) {
+        const size_t rem = 32000 - n % 32000;
+        const size_t aligned = rem >= 16000 ? rem : rem + 32000;
+        assert(aligned_partial_hop(n, 0, false) == aligned);
+        assert(aligned_partial_hop(0, n, true) == aligned);
+        if (n < 32000) assert(aligned_partial_hop(0, n, false) == aligned);
+        else {
+            const auto hop = aligned_partial_hop(0, n, false);
+            assert(hop >= 16000 && hop <= 32000 && hop <= aligned);
+        }
+    }
 }
 
 void test_sentence_committer_guards_and_soft_reset() {
@@ -1285,6 +1309,7 @@ int main() {
     test_text_lid_clause_splitter_and_normalizer();
     test_vad_endpoint_and_pcm_wav_decode();
     test_campp_sliding_window_and_sentence_split();
+    test_partial_hop_after_reset();
     test_sentence_committer_guards_and_soft_reset();
     test_transcript_assembler_hold_live_and_sentences();
     test_core_session_state_undo_and_json();

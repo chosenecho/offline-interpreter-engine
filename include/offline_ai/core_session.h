@@ -236,7 +236,7 @@ private:
         // Timing and boundary counts only. Do not persist intermediate transcripts.
         struct PartialRec {
             int segment_id;
-            int64_t input_end_ms, start_ms, done_ms, delta_ms;
+            int64_t input_end_ms, start_ms, done_ms, delta_ms, carry_ms;
             size_t committed;
             bool internal_boundary, complete_tail, quiet_tail, recent_pause;
         };
