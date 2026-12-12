@@ -6,7 +6,9 @@
 
 Stream English or Mandarin speech into bilingual subtitles and optional translated audio on HarmonyOS and Android. Recognition, speaker attribution, translation and synthesis run on the device once you supply the model files.
 
-**v0.1.0-alpha · local developer preview.** The SDKs and samples build on both platforms. One HarmonyOS phone has partial coverage. Android hardware, sustained mobile playback and headset disconnection still need testing. See [known issues](CHANGELOG.md#known-issues) before trying live audio.
+For a complete HarmonyOS consumer, see [Offline Interpreter](https://github.com/chosenecho/offline-interpreter). The app builds its HAR from a pinned engine commit and also supports local SDK development.
+
+**v0.1.0-alpha · source preview.** The SDKs and samples build on both platforms. One HarmonyOS phone has partial coverage. Android hardware, sustained mobile playback and headset disconnection still need testing. See [known issues](CHANGELOG.md#known-issues) before trying live audio.
 
 ## Choose a starting point
 

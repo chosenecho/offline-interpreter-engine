@@ -10,7 +10,7 @@ Stream English and Mandarin through one offline session. Use the C interface for
 | SDK ZIP | Integrate local builds | Android ARM64 AAR, HarmonyOS ARM64 and x86_64 HAR, source, CLI and unsigned examples |
 | Samples ZIP | Try both mobile projects | Separate Android and HarmonyOS projects with their SDKs included |
 
-**Local only.** No public binaries are available. The two binary bundles still require [distribution review](THIRD_PARTY_NOTICES.md#mobile-notice-delivery-and-provenance). Weights and voice data are separate. The preview API and package layout may change.
+**Source available on GitHub.** No public binaries are available. The two binary bundles still require [distribution review](THIRD_PARTY_NOTICES.md#mobile-notice-delivery-and-provenance). Weights and voice data are separate. The preview API and package layout may change.
 
 ### Known issues
 
@@ -21,7 +21,7 @@ Stream English and Mandarin through one offline session. Use the C interface for
 
 ### 中文概览
 
-本版提供中英离线同传、说话人区分、本人声纹过滤和可选译音。自研代码采用 [MIT](LICENSE)。[源码包](README.zh-CN.md#单独获取源码)可独立构建，SDK 和示例包均含第三方二进制，分发范围仍待核对。模型与音频单独准备。三个包目前均为本地候选。
+本版提供中英离线同传、说话人区分、本人声纹过滤和可选译音。自研代码采用 [MIT](LICENSE)。[源码包](README.zh-CN.md#单独获取源码)可独立构建，SDK 和示例包均含第三方二进制，分发范围仍待核对。模型与音频单独准备。源码已在 GitHub 公开，三个打包产物仍为本地候选。
 
 | 已知问题 | 试用建议 |
 | --- | --- |
