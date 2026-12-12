@@ -1,3 +1,4 @@
+#include "test_vocab_files.h"
 #include <cassert>
 #include <cmath>
 #include <cstring>
@@ -560,9 +561,10 @@ void test_kokoro_tts_preprocess_and_speakers() {
     // Matcha-TTS G2P regression: forbid untrained phantom-word tokens (':', '—', '"', '(', ')', '“', '”'),
     // guarantee every chunk ends with terminal EOS anchor ('.'/'!'/'?'), and verify clause chunking + EN suffix backoff.
     {
-        const std::string tmp_tok = "/tmp/test_matcha_tokens.txt";
-        const std::string tmp_zh = "/tmp/test_matcha_zh_lex.txt";
-        const std::string tmp_en = "/tmp/test_matcha_en_lex.txt";
+        const oi_test::VocabFiles files;
+        const std::string tmp_tok = files.dir + "/tokens";
+        const std::string tmp_zh = files.dir + "/zh";
+        const std::string tmp_en = files.dir + "/en";
         {
             std::ofstream f(tmp_tok);
             f << "  1\n; 2\n: 3\n, 4\n. 5\n! 6\n? 7\n\xE2\x80\x94 8\n\xE2\x80\xA6 9\n"

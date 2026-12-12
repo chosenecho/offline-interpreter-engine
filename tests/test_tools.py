@@ -13,10 +13,40 @@ from check_models import MANIFEST, check
 from device_replay import run_replay
 from offline_smoke import audit
 from package_preview import inspect_elf
+from prepare_harmony_tests import prepare as prepare_harmony_tests
 from score_replay import add_score_flags, check_gates, cmd_score, score_single_file
 
 
 class ToolsTest(unittest.TestCase):
+    def test_hap_test_project_is_isolated(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            binary = root / "liboi_tests.so"
+            binary.write_bytes(b"\x7fELF\x02\x01" + bytes(12) + b"\xb7\0")
+            project = root / "shell"
+            args = (root, project, "org.example.validation", "arm64-v8a")
+            prepare_harmony_tests(*args)
+            module = json.loads((project / "entry/src/main/module.json5").read_text(encoding="utf-8"))
+            self.assertNotIn("requestPermissions", module["module"])
+            profile = json.loads((project / "build-profile.json5").read_text(encoding="utf-8"))
+            self.assertEqual(profile["app"]["signingConfigs"], [])
+            self.assertEqual([f.relative_to(project).as_posix() for f in project.rglob("*.so")],
+                             ["entry/libs/arm64-v8a/liboi_tests.so"])
+            self.assertFalse(list(project.rglob("*.har")))
+            self.assertEqual((project / "entry/libs/arm64-v8a/liboi_tests.so").read_bytes(), binary.read_bytes())
+            with self.assertRaises(FileExistsError):
+                prepare_harmony_tests(*args)
+
+    def test_hap_rejects_bad_inputs_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "liboi_tests.so").write_bytes(b"invalid")
+            with self.assertRaises(ValueError):
+                prepare_harmony_tests(root, root / "bad", "../invalid", "arm64-v8a")
+            with self.assertRaises(RuntimeError):
+                prepare_harmony_tests(root, root / "bad", "org.example.validation", "arm64-v8a")
+            self.assertFalse((root / "bad").exists())
+
     def test_runtime_dependency_inventory(self):
         runtime = Path(__file__)
         output = ("0x1 (NEEDED) Shared library: [libc++_shared.so]\n"

@@ -137,7 +137,15 @@ def assemble(args, stage):
             cli[key] = inspect_elf(readelf, path, platform, available)
             if path.suffix == ".so" and cli[key] != sdk[key]:
                 raise ValueError(f"CLI and SDK runtimes differ: {key}")
+    validation = stage / "validation/ohos" / ABI / "liboi_tests.so"
+    validation.parent.mkdir(parents=True)
+    raw = args.native / "ohos" / ABI / "Release" / validation.name
+    check_elf(raw, ABI)
+    subprocess.run([args.ohos / "llvm/bin/llvm-strip.exe", "--strip-all", "-o", validation, raw], check=True)
+    check_elf(validation, ABI)
+    test_module = inspect_elf(readelf, validation, "ohos", set())
     inventory = {"sdkAndSample": sdk, "cli": cli,
+                 "validation": {validation.relative_to(stage).as_posix(): test_module},
                  "systemLibraries": {key: sorted(value) for key, value in SYSTEM_LIBS.items()}}
     (stage / "native-dependencies.json").write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
     (stage / "samples").mkdir()

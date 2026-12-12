@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#error Native tests require assertions
+#endif
 #include <atomic>
 #include <cassert>
 #include <chrono>

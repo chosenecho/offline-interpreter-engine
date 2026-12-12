@@ -49,9 +49,12 @@ def main():
     targets = list(TARGETS)
     if args.platform == "android":
         targets.append("offline_interpreter_jni")
+    else:
+        targets.append("oi_tests")
     subprocess.run([cmake, "--build", out, "--parallel", str(args.jobs), "--target", *targets], check=True)
     for target in targets:
-        check_elf(out / ("liboffline_interpreter_jni.so" if target == "offline_interpreter_jni" else target), args.abi)
+        name = f"lib{target}.so" if target in ("offline_interpreter_jni", "oi_tests") else target
+        check_elf(out / name, args.abi)
     print(json.dumps(dict(platform=args.platform, configuration=args.config, arch=args.abi,
                           linked=targets, output=str(out))))
 

@@ -1,3 +1,4 @@
+#include "test_vocab_files.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -1112,9 +1113,10 @@ void prop_slow_speech_and_vad_softreset_invariants() {
 //   - Bug #29: "--"/"——"/"-" spoken as "减", ":" stutter, quotes/parens spoken as "杠/圆/仓/购"
 // ============================================================================
 static bool init_matcha_test_engine(KokoroTtsEngine& eng) {
-    const std::string p_tok = "/tmp/pbt_matcha_tokens.txt";
-    const std::string p_zh  = "/tmp/pbt_matcha_zh.txt";
-    const std::string p_en  = "/tmp/pbt_matcha_en.txt";
+    const oi_test::VocabFiles files;
+    const std::string p_tok = files.dir + "/tokens";
+    const std::string p_zh  = files.dir + "/zh";
+    const std::string p_en  = files.dir + "/en";
     {
         std::ofstream f(p_tok);
         f << "  1\n; 2\n: 3\n, 4\n. 5\n! 6\n? 7\n\xE2\x80\x94 8\n\xE2\x80\xA6 9\n"

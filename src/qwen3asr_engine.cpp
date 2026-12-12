@@ -210,9 +210,9 @@ bool Qwen3AsrEngine::init(
         err = !enc_ok ? enc_err : llm_err;
         return false;
     }
-#if defined(__aarch64__)
+#if defined(__aarch64__) && defined(OI_BUILD_KLEIDIAI)
     llm_backend_ = "qwen3-asr-kleidiai";
-#elif defined(__x86_64__)
+#elif defined(__x86_64__) && defined(OI_BUILD_AVX2)
     llm_backend_ = "qwen3-asr-avx2";
 #else
     llm_backend_ = "qwen3-asr-cpu";

@@ -4,7 +4,7 @@
 
 An offline speech interpreter for HarmonyOS and Android. A C++17 session handles voice activity detection, streaming recognition, speaker attribution, self-voice suppression, translation and optional speech synthesis. The host can provide PCM or use platform audio. Models are provisioned separately.
 
-**0.1.0-alpha is under development.** The mobile packages are local test builds. Physical-device audio routing, sustained operation and final distribution checks are pending. See the validation report before relying on the results.
+**0.1.0-alpha is under development.** The local preview includes a separate [HarmonyOS test project generator](docs/mobile.md#鸿蒙签名测试应用). Four native suites passed on one HarmonyOS phone. The original app also played translated speech over Bluetooth. Android hardware, routing changes, sustained operation and distribution checks remain open. See the [device results and latency limits](docs/validation.md).
 
 ## Build a replay client
 

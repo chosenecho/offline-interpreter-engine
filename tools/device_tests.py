@@ -33,7 +33,7 @@ def main():
         for test in TESTS:
             path = f"{remote}/{test}"
             run(*(["push"] if android else ["file", "send"]), args.directory / test, path)
-            log = run("shell", f"chmod 700 {path} && {path}; echo OI_EXIT=$?")
+            log = run("shell", f"chmod 700 {path} && TMPDIR={remote} {path}; echo OI_EXIT=$?")
             print(f"[{test}]\n{log}")
             # hdc can return zero even on shell failures.
             if not re.search(r"OI_EXIT=0\s*$", log):

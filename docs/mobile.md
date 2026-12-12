@@ -61,6 +61,23 @@ python tools/device_tests.py ohos out/ohos/arm64-v8a/Release --serial DEVICE_ID
 
 可用 `--tool` 指定 adb 或 hdc 路径。x86_64 设备需要对应构建和 `--abi x86_64`。推理测试另需模型和相同 ABI 的运行库。设备交付前检查权限拒绝、来电、断连、息屏、恢复和反复启停。不要把模拟器的延迟当作手机性能。
 
+### 鸿蒙签名测试应用
+
+如果设备禁止执行临时目录中的程序，命令行会返回 126。此时改用测试 HAP。它将相同的四个测试入口编入独立的 `liboi_tests.so`，使用工作线程和应用私有缓存目录，无需麦克风权限、模型或音频样本。源文件在关闭断言时会拒绝编译。请在单独的调试应用运行，断言失败会终止该进程。
+
+从源码构建时，在引擎仓库根目录运行下列命令。使用本地预览包时，改用 [START_HERE](../START_HERE.md) 中的生成命令。
+
+~~~powershell
+python tools/build.py ohos --sdk "$env:DEVECO_SDK_HOME/default/openharmony/native" --llama out/llama --out out
+python tools/prepare_harmony_tests.py out/ohos/arm64-v8a/Release out/harmony-tests
+Push-Location out/harmony-tests
+try { devecocli build --modules entry } finally { Pop-Location }
+~~~
+
+生成器要求全新目录。默认包名为 `org.offlineinterpreter.validation`，可用 `--bundle` 指定自己的测试包名。用 DevEco Studio 打开生成目录，为该包配置本地调试签名并在授权设备上运行。保持应用在前台，等到测试页显示 4 / 4 通过。签名文件和本地签名配置留在测试目录，勿提交。
+
+用 `hdc -t DEVICE_ID shell "hilog -T OiValidation -z 100"` 获取日志。按本次页面启动时间戳分组，检查 `test_native_core`、`test_core_logic`、`test_property_suite`、`test_sdk` 都有 `END` 且返回码为 0，最后有 `DONE 4/4`。中途退出、只有 BEGIN 或缺少本次结果都不能视为通过。真实模型与音频需另行验收。
+
 ## 带模型设备回放
 
 鸿蒙的 libonnxruntime.so 依赖同架构的 libc++_shared.so。两者须放在同一目录，脚本在传输前检查并一起发送。Android 使用独立的运行库文件。请使用第三份或更新的本地预览包，旧版鸿蒙 CLI 目录缺少该依赖。

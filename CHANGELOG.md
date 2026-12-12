@@ -2,6 +2,11 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 4
+
+- Added an isolated HarmonyOS test project for devices that prohibit shell executables. The four suites use private temporary files and require enabled assertions.
+- Corrected reported CPU backends to distinguish generic ARM64 builds from KleidiAI builds. Recorded on-device subtitle, headset and native test results.
+
 ### Local revision 3
 
 - Included the shared C++ library required by the HarmonyOS CLI runtime. Check and transfer it before model replay.

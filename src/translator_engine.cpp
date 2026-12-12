@@ -100,9 +100,9 @@ bool TranslatorEngine::init(
         llama_sampler_chain_add(greedy_sampler_, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab_), 64, 1.05f, 0.0f, 0.0f));
         llama_sampler_chain_add(greedy_sampler_, llama_sampler_init_greedy());
     }
-#if defined(__aarch64__)
+#if defined(__aarch64__) && defined(OI_BUILD_KLEIDIAI)
     backend_ = "llama-cpp-kleidiai";
-#elif defined(__x86_64__)
+#elif defined(__x86_64__) && defined(OI_BUILD_AVX2)
     backend_ = "llama-cpp-avx2";
 #else
     backend_ = "llama-cpp-cpu";
