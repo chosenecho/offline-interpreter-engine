@@ -24,6 +24,19 @@ The packaging tool compares the complete set of 12 tracked notices and three too
 
 These checks identify specific files. They cannot establish the full set of code linked into a third-party prebuilt library. Retain this inventory, all notice files and the runtime lock with the preview. Treat the samples as unsigned build outputs and sign them locally for testing. Before publication, review the redistribution scope of both toolchains and the prebuilt libraries. Keep models and fixtures separate.
 
+## Mobile notice delivery and provenance
+
+Local revision 9 embeds the project license, attribution and relevant upstream texts in each SDK. Android AAR and APK files carry `assets/offline_interpreter_notices.txt`. HarmonyOS HAR files carry `package/src/main/resources/rawfile/offline_interpreter_notices.txt`, which becomes `resources/rawfile/offline_interpreter_notices.txt` in the HAP. Preserve the asset when repackaging. The Android text also covers dependencies provided by the sample. The HarmonyOS text identifies optional KleidiAI components. Toolchain notices cover components beyond those linked into a particular app.
+
+| Input | Check against this candidate | Remaining scope |
+| --- | --- | --- |
+| ONNX Runtime Android 1.22.0 | Downloaded the tagged [MIT license](https://raw.githubusercontent.com/microsoft/onnxruntime/v1.22.0/LICENSE) and [third-party notices](https://raw.githubusercontent.com/microsoft/onnxruntime/v1.22.0/ThirdPartyNotices.txt). Both match the tracked files. Checked the [Maven AAR](https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar) and its ARM64 runtime against the lock. | The source tag supplies the attribution texts. The AAR itself lacks a matching notice file. Verify coverage of the exact native build and any additional provider before redistribution. |
+| ONNX Runtime HarmonyOS 1.16.3 | Both upstream [ARM64](https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.16.3/onnxruntime-ohos-arm64-v8a-1.16.3.zip) and [x86_64](https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.16.3/onnxruntime-ohos-x86_64-1.16.3.zip) ZIPs identify commit `2ac381c55397dffff327cc6efecf6f95a70f90a1`. Verified each ZIP, native library, C API header, version, license and notice. | This is a third-party build. The commit identifier comes from the ZIP. No independent reproduction of the build or its complete link inputs has been established. |
+| Android NDK 30.0.16248370 | Retained NOTICE and NOTICE.toolchain. Sections 3.4 and 3.5 of the [NDK download terms](https://developer.android.com/ndk/downloads) distinguish SDK restrictions from components governed by open source licenses. | Review the linked static components under their respective terms. The SDK installer and tools are excluded. |
+| OpenHarmony native 26.0.1.130 | The supplied native NOTICE covers the Windows LLVM library directory and includes libc++ texts. The [Huawei developer agreement](https://developer.huawei.com/consumer/cn/doc/app/hdc-agreement-service-0000002765328539/) addresses Huawei content and open source components separately in sections 4.3–4.5. | Confirm the terms of the installed SDK for redistribution of the exact standalone shared object in a developer SDK. The [LLVM policy](https://llvm.org/docs/DeveloperPolicy.html) describes an exception for embedded compiler output. This review does not apply that exception to a separately copied library. |
+
+These records describe evidence for local builds. They do not grant permission to redistribute third-party binaries. Keep the public binary release pending the remaining checks.
+
 ## Separate model sources
 
 These records describe the upstream labels checked for this build. They do not extend the repository license to downloaded files.

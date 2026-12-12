@@ -1,6 +1,6 @@
 # 移动端构建与接入
 
-在 Windows PowerShell 中从引擎根目录运行。先按 [README](../README.md) 准备锁定的 llama.cpp 检出。使用本地缓存时，可直接指定干净检出目录。模型和录音不随包分发。
+在 Windows PowerShell 中从引擎根目录运行。先按 [README](../README.md) 准备锁定的 llama.cpp 检出。使用本地缓存时，可直接指定干净检出目录。模型和录音不随包分发。下文构建脚本需要 Python 3.10 以上版本，默认使用 PATH 中的 `python`，也可以加 `-Python <解释器路径>`。
 
 ## 从预览包生成独立工程
 
@@ -71,6 +71,19 @@ try {
 默认生成 ARM64 与 x86_64 包。两个脚本均可传 `-Targets arm64-v8a` 只打包 ARM64。可选 `-KleidiAI` 使用原 App 的 ARM 指令集优化，要求目标支持 dotprod、FP16、i8mm 和 BF16，未验证的设备请使用默认配置。x86_64 的鸿蒙音频包使用 AVX2。使用 `-CacheRoot` 可指定原生依赖缓存。
 
 在模块的 oh-package.json5 加入依赖 `"offline-interpreter-engine": "file:./libs/offline-interpreter.har"`，移除重复的 .so 引用。使用 `import { Microphone, PcmInterpreter } from 'offline-interpreter-engine'`。麦克风模式需声明并申请 ohos.permission.MICROPHONE。参见[示例页面](../harmony/sample/entry/src/main/ets/pages/Index.ets)。未配置签名时构建产生未签名 HAP。
+
+### 核对鸿蒙运行库
+
+原生构建从 `<CacheRoot>/ort-ohos-1.16.3/` 读取 `onnxruntime-ohos-<ABI>-1.16.3.zip`。首次联网时自动下载缺少的 ZIP。离线构建先放入[锁定清单](../third_party/mobile-runtime-lock.json)所列的原始 ZIP，旧版已解压的 .so 不能替代。构建前会比对原包 SHA-256、版本、提交号、C API 头、许可、声明和动态库，再提取所需文件。校验失败时保留原缓存，核实后将异常文件移出缓存目录再重试。
+
+## 单独核对移动端声明
+
+第九版本地构建将 UTF-8 文本 `offline_interpreter_notices.txt` 放进 SDK 和示例。Android 使用 assets，鸿蒙使用 rawfile。SDK 构建时会重新读取文件，打包时还会核对应用中保留的副本。可用打包时同一套 NDK 和鸿蒙原生 SDK 核对自己的应用。详情见[第三方清单](../THIRD_PARTY_NOTICES.md#mobile-notice-delivery-and-provenance)。
+
+~~~powershell
+python -B tools/mobile_notices.py android $ndk --verify android/build/packages/arm64-v8a/offline-interpreter-engine-0.1.0-alpha.aar android/build/packages/arm64-v8a/sample-release-unsigned.apk
+python -B tools/mobile_notices.py ohos "$env:DEVECO_SDK_HOME/default/openharmony/native" --verify harmony/build/offline-interpreter.har harmony/sample/entry/build/default/outputs/default/entry-default-unsigned.hap
+~~~
 
 ## 打包本地候选版
 

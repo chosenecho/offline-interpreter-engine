@@ -2,6 +2,12 @@
 
 ## 0.1.0-alpha · Local preview, unreleased
 
+### Local revision 9
+
+- Embed platform-specific notices and the MIT license in AAR and HAR files. Check the copies in the consuming APK and HAP during packaging.
+- Verify the original HarmonyOS ONNX Runtime ZIPs, headers, attribution, version, revision and library before staging either ABI. Offline builds need the pinned ZIPs in the runtime cache.
+- Document the evidence for each mobile runtime and outstanding distribution checks. No changes to the inference code or models.
+
 ### Local revision 8
 
 - Preserve a measured pause for one 40 ms frame when confirming punctuation. Filter exact repeated prefixes ending in a colon after a streaming reset. Device retesting is pending.

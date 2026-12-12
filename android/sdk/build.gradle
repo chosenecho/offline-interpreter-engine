@@ -8,6 +8,14 @@ android {
         consumerProguardFiles 'consumer-rules.pro'
     }
     sourceSets.main.jniLibs.srcDirs = ["build/staged/jni"]
+    sourceSets.main.assets.srcDirs = ["build/staged/assets"]
+}
+
+tasks.register('stageNotices', Sync) {
+    from(providers.gradleProperty("nativeDir").map { it + "/assets" }) {
+        include 'offline_interpreter_notices.txt'
+    }
+    into layout.buildDirectory.dir("staged/assets")
 }
 
 tasks.register('stageNative', Sync) {
@@ -27,6 +35,8 @@ tasks.register('stageNative', Sync) {
     }
     doFirst {
         if (!file(source.get() + '/liboffline_interpreter_jni.so').isFile()) throw new GradleException('Missing JNI library')
+        if (!file(source.get() + '/assets/offline_interpreter_notices.txt').isFile())
+            throw new GradleException('Missing SDK notices. Run android/build_sdk.ps1 first.')
         def hash = java.security.MessageDigest.getInstance('SHA-256').digest(file(runtime.get()).bytes).encodeHex().toString()
         if (hash != '04a4617a9c797cf49225595e45b5546081cb34c86ac817581141577d3b7dbfe2')
             throw new GradleException('Expected onnxruntime-android-1.22.0.aar')
@@ -37,3 +47,4 @@ tasks.register('stageNative', Sync) {
     }
 }
 preBuild.dependsOn stageNative
+preBuild.dependsOn stageNotices

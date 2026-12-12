@@ -5,6 +5,7 @@ param(
     [switch]$EnableVulkan,
     [switch]$KleidiAI,
     [ValidateRange(1,64)][int]$Jobs = 6,
+    [string]$Python = 'python',
     [string]$DevEcoRoot = 'C:\Program Files\Huawei\DevEco Studio',
     [string]$CacheRoot = (Join-Path $env:USERPROFILE '.cache/offline-interpreter-native')
 )
@@ -57,6 +58,17 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'CMakeLists.txt') -Destination (Join-Path $src 'harmony')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'sdk/src/main/cpp') -Destination $platform -Recurse
     $outputs = @()
+    $ortVer = '1.16.3'
+    $ortCacheRoot = Join-Path $CacheRoot "ort-ohos-$ortVer"
+    $stlTriples = @{ 'arm64-v8a' = 'aarch64-linux-ohos'; 'x86_64' = 'x86_64-linux-ohos' }
+    foreach ($abi in $Targets) {
+        $runtime = Join-Path $work "runtime-$abi/libonnxruntime.so"
+        Invoke-Checked $Python @('-B', "$PSScriptRoot/../tools/prepare_ohos_runtime.py", $ortCacheRoot, $abi, $runtime)
+        $cppShared = Join-Path $native ("llvm/lib/" + $stlTriples[$abi] + "/libc++_shared.so")
+        if (-not (Test-Path -LiteralPath $cppShared -PathType Leaf)) { throw "Missing $cppShared" }
+        $outputs += @{ Path=$runtime; Dest=(Join-Path $PSScriptRoot "sdk/libs/$abi/libonnxruntime.so") }
+        $outputs += @{ Path=$cppShared; Dest=(Join-Path $PSScriptRoot "sdk/libs/$abi/libc++_shared.so") }
+    }
     foreach ($abi in $Targets) {
         $argsAbi = if ($abi -eq 'arm64-v8a' -and $KleidiAI) {
             @('-DGGML_CPU_KLEIDIAI=ON', '-DCMAKE_C_FLAGS=-O3 -march=armv8.2-a+dotprod+fp16+i8mm+bf16 -D_GNU_SOURCE',
@@ -84,42 +96,6 @@ try {
         Copy-Item -LiteralPath $f.Path -Destination $f.Dest -Force
     }
 
-    # Stage standalone OHOS libonnxruntime.so (v1.16.3, SHA256-pinned) + NDK libc++_shared.so so sherpa_onnx HAR is never needed.
-    $ortVer = '1.16.3'
-    $ortHashes = @{
-        'arm64-v8a' = 'F9FD9080A10F2B93323D597225FBAA63D06F93B384BDFDD7285DB9A9115FCC2B'
-        'x86_64'    = '80ABF5A65B6F07977B7D994D79BF5DD380E3DB51A947FC571C872C631331C18B'
-    }
-    $stlTriples = @{
-        'arm64-v8a' = 'aarch64-linux-ohos'
-        'x86_64'    = 'x86_64-linux-ohos'
-    }
-    $ortCacheRoot = Join-Path $CacheRoot "ort-ohos-$ortVer"
-    New-Item -ItemType Directory -Force $ortCacheRoot | Out-Null
-    foreach ($abi in $Targets) {
-        $ortDir = Join-Path $ortCacheRoot $abi
-        $ortCached = Join-Path $ortDir "onnxruntime-ohos-$abi-$ortVer/lib/libonnxruntime.so"
-        if (-not (Test-Path -LiteralPath $ortCached -PathType Leaf)) {
-            $zipPath = Join-Path $ortCacheRoot "onnxruntime-ohos-$abi-$ortVer.zip"
-            $url = "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v$ortVer/onnxruntime-ohos-$abi-$ortVer.zip"
-            Invoke-WebRequest -Uri $url -OutFile $zipPath -UseBasicParsing
-            if (Test-Path -LiteralPath $ortDir) { Remove-Item -LiteralPath $ortDir -Recurse -Force }
-            Expand-Archive -Path $zipPath -DestinationPath $ortDir -Force
-        }
-        $actualHash = (Get-FileHash -LiteralPath $ortCached -Algorithm SHA256).Hash
-        if ($actualHash -ne $ortHashes[$abi]) {
-            throw "SHA256 mismatch for standalone OHOS libonnxruntime.so ($abi): expected $($ortHashes[$abi]), got $actualHash"
-        }
-        $dstDir = Join-Path $PSScriptRoot "sdk/libs/$abi"
-        New-Item -ItemType Directory -Force $dstDir | Out-Null
-        Copy-Item -LiteralPath $ortCached -Destination (Join-Path $dstDir 'libonnxruntime.so') -Force
-
-        $cppShared = Join-Path $native ("llvm/lib/" + $stlTriples[$abi] + "/libc++_shared.so")
-        if (-not (Test-Path -LiteralPath $cppShared -PathType Leaf)) {
-            throw "Missing OHOS NDK libc++_shared.so: $cppShared"
-        }
-        Copy-Item -LiteralPath $cppShared -Destination (Join-Path $dstDir 'libc++_shared.so') -Force
-    }
     Write-Output "Built native targets at llama.cpp $pin + standalone ORT $ortVer : $($outputs.Dest -join ', ')"
 } finally {
     # Only this invocation's generated scratch directory, not the pinned cache or old artifacts.

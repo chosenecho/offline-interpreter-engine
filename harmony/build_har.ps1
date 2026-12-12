@@ -2,6 +2,7 @@
 param(
     [ValidateSet('arm64-v8a','x86_64')][string[]]$Targets = @('arm64-v8a','x86_64'),
     [string]$DevEcoRoot = 'C:\Program Files\Huawei\DevEco Studio',
+    [string]$Python = 'python',
     [string]$Destination = (Join-Path $PSScriptRoot 'build/offline-interpreter.har')
 )
 $ErrorActionPreference = 'Stop'
@@ -23,6 +24,10 @@ foreach ($abi in $Targets) {
         Copy-Item -LiteralPath "$PSScriptRoot/sdk/libs/$abi/$lib" -Destination $libs -Force
     }
 }
+$noticeTool = (Resolve-Path "$PSScriptRoot/../tools/mobile_notices.py").Path
+$native = Join-Path $DevEcoRoot 'sdk/default/openharmony/native'
+& $Python -B $noticeTool ohos $native --output-dir "$stage/sdk/src/main/resources/rawfile"
+if ($LASTEXITCODE) { throw 'Failed to generate HarmonyOS notices' }
 Push-Location $stage
 try {
     & ohpm install
@@ -31,6 +36,8 @@ try {
     if ($LASTEXITCODE) { throw 'assembleHar failed' }
     $har = Get-ChildItem 'sdk/build/default/outputs/default' -Filter '*.har' -File
     if (@($har).Count -ne 1) { throw 'Expected one HAR output' }
+    & $Python -B $noticeTool ohos $native --verify $har.FullName
+    if ($LASTEXITCODE) { throw 'Missing or inconsistent notices in HAR' }
     $contents = & tar -tf $har.FullName
     foreach ($abi in $Targets) {
         foreach ($lib in @('liboffline_ai_napi.so','libonnxruntime.so','libc++_shared.so')) {

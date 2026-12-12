@@ -14,6 +14,7 @@ import zipfile
 from build import ROOT, TARGETS, check_elf
 from audit_preview import verify_archive, verify_directory
 from prepare_samples import prepare
+import mobile_notices
 
 ABI = "arm64-v8a"
 VERSION = "0.1.0-alpha"
@@ -126,6 +127,12 @@ def digest(path):
 
 def assemble(args, stage):
     readelf = args.ohos / "llvm/bin/llvm-readelf.exe"
+    for platform, sdk_root, files in (("android", args.ndk, (AAR, APK)),
+                                      ("ohos", args.ohos, (HAR, HAP, args.kleidi_har, args.kleidi_hap))):
+        expected = mobile_notices.render(platform, sdk_root)
+        for artifact in files:
+            if artifact:
+                mobile_notices.verify(platform, expected, artifact)
     with tempfile.TemporaryDirectory(dir=stage.parent) as tmp:
         sdk = verify_packages(readelf, Path(tmp), args.kleidi_har, args.kleidi_hap)
     if args.kleidi_har:

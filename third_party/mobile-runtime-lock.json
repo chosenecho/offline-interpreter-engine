@@ -3,6 +3,7 @@
   "kleidiKaiTreeSha256": "e9ded98845f6313a2bda68e28ebe5cb39d22887cb03f4e2a942cf5120cb56bfe",
   "ndk": "30.0.16248370",
   "ohosNative": "26.0.1.130",
+  "ohosOrtCommit": "2ac381c55397dffff327cc6efecf6f95a70f90a1",
   "noticeSha256": {
     "ndk.txt": "a3c12eee897f63991da71464b690433a15d0d74a508ce0e275436279bdcaff58",
     "ndk-toolchain.txt": "6b8633011d874b75629180e60de13ebfd546a10e56dc7d0380a35f6609f30617",
@@ -28,6 +29,8 @@
     "ohos/x86_64/libc++_shared.so": "6ff51f393a5ecdfc5d96e83924b596886bc5682903ff4f19e406b81f681f69f9"
   },
   "upstreamSha256": {
+    "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.16.3/onnxruntime-ohos-arm64-v8a-1.16.3.zip": "3367a54ef1f1c429d1116540e4e5bca98ff28b6de1603d53f4f73ebc24504b85",
+    "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.16.3/onnxruntime-ohos-x86_64-1.16.3.zip": "6b86433b489ac709dc397a8e07e32d308d4438176b6df11413090c1ff07ac15e",
     "https://repo.maven.apache.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/1.22.0/onnxruntime-android-1.22.0.aar": "04a4617a9c797cf49225595e45b5546081cb34c86ac817581141577d3b7dbfe2",
     "https://github.com/ARM-software/kleidiai/releases/download/v1.32.0/kleidiai-v1.32.0-src.tar.gz": "a48d373e7c5d721a0aecbf5ddaf0bdf245bc8064e6b84086f13db0e102b553a6",
     "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.2.10/kotlin-stdlib-2.2.10.jar": "9c67cc79efd6b9215b49d2a4308f5f3433537376c7c88e89bdd6729bd096e61a",

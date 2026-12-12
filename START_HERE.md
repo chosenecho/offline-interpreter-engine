@@ -18,6 +18,8 @@
 | SHA256SUMS | 包内文件 SHA-256 清单。检查时保留原始换行 |
 | LICENSE、THIRD_PARTY_NOTICES.md、third_party/notices/ | 自研 MIT 许可、第三方清单和工具链声明。清单内源码链接从 source/ 打开 |
 
+单独集成 SDK 时，保留 Android assets 或鸿蒙 rawfile 内的 `offline_interpreter_notices.txt`。可在[移动端指南](docs/mobile.md#单独核对移动端声明)查看应用打包后的检查方法。
+
 在包根目录执行 `python -B source/tools/audit_preview.py .` 可核对完整文件清单，并检查嵌套包中的签名、私有文件和本地构建路径。也可以从受信任的源码仓库执行 `python -B tools/audit_preview.py <预览包.zip>`。包内哈希用于检查完整性，来源需另行确认。
 
 单独的示例 ZIP 可用 `python -B tools/audit_preview.py --samples <示例包.zip>` 检查。解压后核对两个包中的 REVISION，按示例包的 README.md 构建。两端通用示例直接引用同一候选版的 AAR 与 HAR。
