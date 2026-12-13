@@ -65,8 +65,9 @@ int OH_AudioStreamBuilder_GenerateRenderer(OH_AudioStreamBuilder*, OH_AudioRende
 }
 int OH_AudioRenderer_SetSpeed(OH_AudioRenderer*, float) { return 0; }
 int OH_AudioRenderer_Start(OH_AudioRenderer*) { ++started; return start_error; }
+static bool timestamp_error = false;
 int OH_AudioRenderer_GetAudioTimestampInfo(OH_AudioRenderer*, int64_t* pos, int64_t* ts) {
-    *pos = 100; *ts = 1; return 0;
+    *pos = 100; *ts = 1; return timestamp_error ? -1 : 0;
 }
 void OH_AudioRenderer_Stop(OH_AudioRenderer*) {}
 void OH_AudioRenderer_Flush(OH_AudioRenderer*) {}
@@ -128,6 +129,12 @@ int main() {
     assert(sink.end_and_wait_drain(token));
     assert(notices == 26 && created == released);
 
+    token = manual(); send(token);
+    assert(pull(&renderers[created - 1]) == AUDIO_DATA_CALLBACK_RESULT_VALID);
+    assert(buffer[0] == 31 && buffer[1] == -32 && buffer[2] == 100);
+    sink.abort_all();
+    assert(!sink.end_and_wait_drain(token) && notices == 26);
+
     // Wake a worker draining the live queue, and another in the hardware drain phase.
     for (bool hardware : {false, true}) {
         token = sink.start_stream(16000, 1, false); send(token);
@@ -155,4 +162,39 @@ int main() {
     token = manual(); send(token);
     assert(!sink.end_and_wait_drain(token)); // renderer never calls back
     assert(notices == 29 && created == released);
+
+    using namespace offline_ai;
+    auto request = std::make_shared<ManualPlayback>();
+    route = SPEAKER;
+    assert(!sink.start_manual(16000, request) && request->outcome == &playback::route);
+    route = AUDIO_DEVICE_TYPE_WIRED_HEADSET;
+    for (int scenario = 0; scenario < 4; ++scenario) {
+        request = std::make_shared<ManualPlayback>();
+        token = sink.start_manual(16000, request);
+        send(token);
+        auto* current = &renderers[created - 1];
+        assert(pull(current) == AUDIO_DATA_CALLBACK_RESULT_VALID);
+        if (scenario == 1) {
+            request->finish(playback::replaced);
+            sink.abort_all();
+        }
+        if (scenario == 2) builder.changed(current, builder.user, 0);
+        if (scenario == 3) builder.error(current, builder.user, -1);
+        assert(sink.end_and_wait_drain(token) == (scenario == 0));
+        assert(!request->finish(playback::stopped));
+        assert(request->outcome == (scenario == 0 ? &playback::drained : scenario == 1 ?
+               &playback::replaced : scenario == 2 ? &playback::changed : &playback::renderer));
+    }
+    timestamp_error = true;
+    request = std::make_shared<ManualPlayback>();
+    token = sink.start_manual(16000, request);
+    send(token);
+    assert(pull(&renderers[created - 1]) == AUDIO_DATA_CALLBACK_RESULT_VALID);
+    assert(sink.end_and_wait_drain(token) && request->outcome == &playback::drained);
+    assert(notices == 32 && created == released);
+    start_error = -1;
+    request = std::make_shared<ManualPlayback>();
+    token = sink.start_manual(16000, request);
+    send(token);
+    assert(request->outcome == &playback::start && notices == 33 && created == released);
 }

@@ -1,5 +1,7 @@
 #include "test_vocab_files.h"
 #include <cassert>
+#include <cstdlib>
+#include <future>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -898,6 +900,15 @@ void test_core_session_lifecycle_fencing_and_teardown() {
     assert(session.set_paused(true));
     assert(session.is_paused());
 
+    auto pausedReplay = std::make_shared<ManualPlayback>();
+    session.register_manual(pausedReplay);
+    session.run_manual(pausedReplay, "test", "en", "", 1, false);
+    assert(pausedReplay->outcome.load() == &playback::paused);
+    auto pausedPreview = std::make_shared<ManualPlayback>();
+    session.register_manual(pausedPreview);
+    session.run_manual(pausedPreview, "test", "en", "", -1, true);
+    assert(pausedPreview->outcome.load() == &playback::missing);
+
     // 6. Mid-resume cancellation must close the resumed mic so it does not leak.
     const int stops_before_resume = mock_in->stop_calls;
     mock_in->on_start_hook = [&]() {
@@ -1325,7 +1336,84 @@ void test_slow_speech_continuity_and_pipelined_tts_primitives() {
 
 }  // namespace
 
+struct ManualSink : AudioOutputAdapter {
+    int frames = 0;
+    bool hold = false;
+    std::promise<void> draining, cancelled;
+    int64_t start_stream(int, float, bool) override { return 1; }
+    void push_pcm_int16(int64_t, const int16_t*, size_t n) override { frames += static_cast<int>(n); }
+    bool end_and_wait_drain(int64_t) override {
+        if (!hold) return frames > 0;
+        draining.set_value();
+        cancelled.get_future().wait();
+        return false;
+    }
+    void abort_all() override {
+        if (hold) {
+            hold = false;
+            cancelled.set_value();
+        }
+    }
+};
+
+static void test_manual_results() {
+    auto sink = std::make_shared<ManualSink>();
+    CoreSession session(nullptr, sink);
+    auto submit = [&] {
+        auto r = std::make_shared<ManualPlayback>();
+        session.register_manual(r);
+        return r;
+    };
+    auto play = [&](const ManualRequest& r, std::string text, bool preview = false) {
+        session.run_manual(r, text, "zh", "", 1, preview);
+        return r->outcome.load();
+    };
+    auto first = submit(), second = submit(), latest = submit();
+    assert(first->id != second->id && second->id != latest->id);
+    assert(play(second, "test", true) == &playback::replaced);
+    assert(play(first, "test") == &playback::replaced);
+    session.cancel_playback();
+    assert(play(latest, "test") == &playback::stopped);
+    assert(play(submit(), "") == &playback::empty);
+    auto unsupported = submit();
+    session.run_manual(unsupported, "test", "xx", "", 1, false);
+    assert(unsupported->outcome.load() == &playback::language);
+    assert(play(submit(), "test") == &playback::model);
+    session.set_thermal_tier("HOT");
+    assert(play(submit(), "test") == &playback::hot);
+    session.set_thermal_tier("NORMAL");
+    auto pending = submit();
+    session.release_all();
+    assert(play(pending, "test") == &playback::released);
+    CoreSession silent;
+    auto r = std::make_shared<ManualPlayback>();
+    silent.register_manual(r);
+    silent.run_manual(r, "test", "en", "", 1, false);
+    assert(r->outcome.load() == &playback::missing);
+
+    if (const char* dir = std::getenv("OI_MATCHA_DIR")) {
+        const std::string path = std::string(dir) + "/";
+        TtsModelConfig cfg{path+"model-steps-3.onnx", path+"vocos-16khz-univ.onnx", path+"tokens.txt",
+                           path+"lexicon.txt", path+"lexicon-us-en.txt", 2};
+        assert(session.init_tts_model(cfg).tts_ready);
+        assert(play(submit(), "你好") == &playback::drained && sink->frames > 0);
+        assert(play(submit(), "🫧") == &playback::synthesis);
+        assert(play(submit(), "你好", true) == &playback::drained);
+        auto replay = submit();
+        sink->hold = true;
+        auto running = std::async(std::launch::async, [&] { return play(replay, "你好"); });
+        assert(sink->draining.get_future().wait_for(std::chrono::seconds(20)) == std::future_status::ready);
+        auto preview = submit();
+        assert(running.get() == &playback::replaced);
+        assert(play(preview, "你好", true) == &playback::drained);
+        assert(session.replay_text("你好", "zh", 1));
+        assert(!session.preview_voice("", "zh", "🫧"));
+        std::cout << "[PASS] Matcha replay, no G2P tokens, preview recovery" << std::endl;
+    }
+}
+
 int main() {
+    test_manual_results();
     test_self_multi_anchor_and_gray_zone();
     test_speaker_clusterer_fast_gating_and_ahc_merge();
     test_same_speaker_continuation_and_hymt_prompt();
@@ -1340,6 +1428,6 @@ int main() {
     test_core_session_lifecycle_fencing_and_teardown();
     test_long_audio_quality_regressions();
     test_slow_speech_continuity_and_pipelined_tts_primitives();
-    std::cout << "ALL CORE-LOGIC C++17 UNIT TESTS PASSED (13/13 SUITES)\n";
+    std::cout << "ALL CORE-LOGIC C++17 UNIT TESTS PASSED (14/14 SUITES)\n";
     return 0;
 }

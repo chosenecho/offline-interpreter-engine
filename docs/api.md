@@ -32,3 +32,45 @@ Android 使用 `Microphone`，HarmonyOS 使用 HAR 导出的 `Microphone`。宿�
 Android 的 `Interpreter.Failure` 继承 `IllegalStateException`，其 `code` 对应 C 接口的 `oi_result`。示例根据错误码给出中文提示，接入时可自行本地化。
 
 外部模式使用 Android `Interpreter` 或 HarmonyOS `PcmInterpreter`。两端示例只统计回调采样数，播放由宿主决定。
+
+## HarmonyOS 手动播放结果
+
+适用于 HAR 的原生 CoreSession 接口。整条、分句和音色试听共用同一会话的抢占通道。使用默认导出调用，参数与旧接口相同。
+
+```typescript
+import engine, { NativeManualPlaybackRequest } from 'offline-interpreter-engine';
+
+class PlaybackView {
+  private latest: string = '';
+
+  async play(handle: number, preview: boolean): Promise<void> {
+    const task: NativeManualPlaybackRequest = preview ?
+      engine.coreSessionPreviewVoiceWithResult(handle, '', 'zh', '音色试听') :
+      engine.coreSessionReplayTextWithResult(handle, '你好', 'zh', 1);
+    this.latest = task.requestId;
+    const result = await task.result;
+    if (result.requestId !== this.latest) return;
+    this.latest = '';
+    if (result.status === 'CANCELLED' || result.status === 'COMPLETED') return;
+    console.info(result.status + ' / ' + result.reason);
+  }
+}
+```
+
+请求发起时同步获得进程内唯一的字符串 requestId。同一字幕的多次请求使用不同编号。result 是唯一最终结果，含 requestId、status 和 reason。单次请求内部拆成多个片段时只返回一次结果。以最先确认的结束原因为准，后续清理和取消不会覆盖它。
+
+| status | reason | 含义 |
+| --- | --- | --- |
+| COMPLETED | drained | 输出适配器按现有排空规则正常结束，无法据此确认听感 |
+| CANCELLED | user_stop、replaced、session_released | 停止或会话操作取消、被新请求替换、会话释放 |
+| BLOCKED | paused、thermal_hot | 暂停限制重播，过热限制重播和试听 |
+| INVALID_REQUEST | empty_text、unsupported_language、invalid_session | 输入或句柄无效 |
+| MODEL_UNAVAILABLE | not_ready、load_failed | 未就绪或按需加载失败 |
+| SYNTHESIS_FAILED | engine_error、no_audio | 发音转换或推理报错，或未生成音频 |
+| OUTPUT_UNAVAILABLE | no_sink、no_private_route、renderer_start_failed | 无输出适配器、无私密路由或渲染器启动失败 |
+| OUTPUT_INTERRUPTED | route_changed、interrupted、renderer_error | 路由变化、系统中断或渲染器故障 |
+| INTERNAL_ERROR | scheduler_unavailable、unexpected_error | 任务无法调度或内部错误 |
+
+新接口发生模型、合成、输出或内部错误时，通过现有会话事件回调投递 `manualPlaybackError`。载荷为结果同形的 JSON 字符串。事件只用于诊断，可能晚于 Promise 到达或在会话释放时被丢弃。按 requestId 关联，不要重复提示。旧 `outputMuted` 和 `playbackModelPending` 仍是会话级通知，不可用于归因到某个请求。
+
+旧 `coreSessionReplayTextAsync` 和 `coreSessionPreviewVoiceAsync` 保留 Promise<boolean>，仅完成返回 true。没有输出适配器时手动播放返回 false。主动停止继续使用 `coreSessionCancelPlayback(handle)`。Android 和公开 C API 未新增入口。

@@ -40,20 +40,32 @@ public:
     explicit OhosAudioOutputAdapter(std::function<void()> on_muted = {}) : on_muted_(std::move(on_muted)) {}
     ~OhosAudioOutputAdapter() override { abort_all(); }
 
-    int64_t start_stream(int sample_rate_hz, float speed, bool manual) override {
+    int64_t start_stream(int hz, float speed, bool manual) override {
+        return open_stream(hz, speed, manual, {});
+    }
+
+    int64_t start_manual(int hz, const offline_ai::ManualRequest& request) override {
+        return open_stream(hz, 1.0f, true, request);
+    }
+
+    int64_t open_stream(int sample_rate_hz, float speed, bool manual, const offline_ai::ManualRequest& request) {
         std::lock_guard<std::mutex> life_lk(lifecycle_mu_);
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (!manual && active_token_ > 0 && active_manual_ && !cancelled_) return 0;
         }
         release_locked(0, true);
-        if (!has_private_media_route()) return muted("no_private_route");
+        auto fail = [&](const char* reason, const offline_ai::PlaybackOutcome& outcome = offline_ai::playback::start) {
+            if (request) request->finish(outcome);
+            return muted(reason);
+        };
+        if (!has_private_media_route()) return fail("no_private_route", offline_ai::playback::route);
         const int sr = sample_rate_hz >= 44100 ? 44100 : sample_rate_hz >= 24000 ? 24000 : sample_rate_hz >= 22050 ? 22050 : 16000;
         const float spd = std::max(0.5f, std::min(2.0f, speed));
 
         OH_AudioStreamBuilder* b = nullptr;
         if (OH_AudioStreamBuilder_Create(&b, AUDIOSTREAM_TYPE_RENDERER) != AUDIOSTREAM_SUCCESS || !b)
-            return muted("builder_failed");
+            return fail("builder_failed");
         if (OH_AudioStreamBuilder_SetSamplingRate(b, sr) != AUDIOSTREAM_SUCCESS ||
             OH_AudioStreamBuilder_SetChannelCount(b, 1) != AUDIOSTREAM_SUCCESS ||
             OH_AudioStreamBuilder_SetSampleFormat(b, AUDIOSTREAM_SAMPLE_S16LE) != AUDIOSTREAM_SUCCESS ||
@@ -64,15 +76,16 @@ public:
             OH_AudioStreamBuilder_SetRendererInterruptCallback(b, &on_interrupt, this) != AUDIOSTREAM_SUCCESS ||
             OH_AudioStreamBuilder_SetRendererErrorCallback(b, &on_error, this) != AUDIOSTREAM_SUCCESS) {
             OH_AudioStreamBuilder_Destroy(b);
-            return muted("configuration_failed");
+            return fail("configuration_failed");
         }
         OH_AudioRenderer* rend = nullptr;
         const auto rc = OH_AudioStreamBuilder_GenerateRenderer(b, &rend);
         OH_AudioStreamBuilder_Destroy(b);
-        if (rc != AUDIOSTREAM_SUCCESS || !rend) return muted("renderer_failed");
+        if (rc != AUDIOSTREAM_SUCCESS || !rend) return fail("renderer_failed");
         (void)OH_AudioRenderer_SetSpeed(rend, spd);
 
         std::lock_guard<std::mutex> lk(mu_);
+        request_ = request;
         renderer_ = rend;
         active_token_ = ++next_token_;
         active_manual_ = manual;
@@ -108,6 +121,8 @@ public:
                 if (r && !has_private_media_route()) failure = "route_lost_before_start";
                 else if (r && OH_AudioRenderer_Start(r) != AUDIOSTREAM_SUCCESS) failure = "start_failed";
                 if (failure) {
+                    if (request_) request_->finish(std::strcmp(failure, "start_failed") == 0
+                        ? offline_ai::playback::start : offline_ai::playback::route);
                     release_locked(token, true);
                     muted(failure);
                 }
@@ -163,6 +178,7 @@ public:
                 played = total_audio_frames_;
                 progress_at = now_ms();
             } else if (now_ms() - progress_at >= 3000) {
+                if (request_) request_->finish(offline_ai::playback::renderer);
                 cancel_reason_ = "renderer_stalled";
                 cancelled_ = true;
                 lk.unlock(); release_token(token); return true;
@@ -305,6 +321,9 @@ private:
                 last_completed_token_ = active_token_;
                 last_completed_stats_ = {total_audio_frames_, total_pushed_frames_, 0, first_write_ms_, underrun_count_, underrun_ms_, false};
             }
+            if (request_ && !force_abort)
+                request_->finish(last_completed_ok_ ? offline_ai::playback::drained : offline_ai::playback::renderer);
+            request_.reset();
             cancelled_ = true;
             active_token_ = 0; active_manual_ = false; ring_head_ = ring_size_ = 0;
             r = renderer_; was_started = started_; renderer_ = nullptr; started_ = false;
@@ -321,6 +340,11 @@ private:
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (!renderer || renderer_ != renderer || cancelled_) return;
+            if (request_) {
+                using namespace offline_ai::playback;
+                request_->finish(std::strcmp(reason, "route_changed") == 0 ? changed :
+                                 std::strcmp(reason, "interrupted") == 0 ? interrupted : offline_ai::playback::renderer);
+            }
             cancel_reason_ = reason;
             cancelled_ = true;
             ring_head_ = ring_size_ = 0;
@@ -383,6 +407,7 @@ private:
     }
 
     const std::function<void()> on_muted_;
+    offline_ai::ManualRequest request_;
     const char* cancel_reason_ = nullptr;
     bool last_completed_ok_ = false;
     mutable std::mutex lifecycle_mu_, mu_;
