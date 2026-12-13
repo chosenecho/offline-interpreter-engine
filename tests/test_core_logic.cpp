@@ -9,6 +9,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <thread>
 
 #include "offline_ai/audio_dsp.h"
 #include "offline_ai/core_session.h"
@@ -906,6 +907,8 @@ void test_core_session_lifecycle_fencing_and_teardown() {
     assert(pausedReplay->outcome.load() == &playback::paused);
     auto pausedPreview = std::make_shared<ManualPlayback>();
     session.register_manual(pausedPreview);
+    assert(!session.replay_text("test", "en", 1));
+    assert(!pausedPreview->outcome.load());
     session.run_manual(pausedPreview, "test", "en", "", -1, true);
     assert(pausedPreview->outcome.load() == &playback::missing);
 
@@ -1338,6 +1341,7 @@ void test_slow_speech_continuity_and_pipelined_tts_primitives() {
 
 struct ManualSink : AudioOutputAdapter {
     int frames = 0;
+    std::atomic<int> aborts{0};
     bool hold = false;
     std::promise<void> draining, cancelled;
     int64_t start_stream(int, float, bool) override { return 1; }
@@ -1345,10 +1349,11 @@ struct ManualSink : AudioOutputAdapter {
     bool end_and_wait_drain(int64_t) override {
         if (!hold) return frames > 0;
         draining.set_value();
-        cancelled.get_future().wait();
+        assert(cancelled.get_future().wait_for(std::chrono::seconds(20)) == std::future_status::ready);
         return false;
     }
     void abort_all() override {
+        ++aborts;
         if (hold) {
             hold = false;
             cancelled.set_value();
@@ -1356,7 +1361,89 @@ struct ManualSink : AudioOutputAdapter {
     }
 };
 
+// Hold the lock needed by the next phase so the competing operation
+// runs after the state change but before cancellation or ASR scheduling.
+namespace offline_ai {
+struct CoreSessionPlaybackTest {
+    template<class Predicate>
+    static void await(Predicate ready) {
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!ready()) {
+            assert(std::chrono::steady_clock::now() < deadline);
+            std::this_thread::yield();
+        }
+    }
+
+    static void release(const PlaybackOutcome& fallback) {
+        CoreSession session;
+        auto request = std::make_shared<ManualPlayback>();
+        session.register_manual(request);
+        std::unique_lock<std::mutex> transition(session.playback_transition_mu_);
+        auto releasing = std::async(std::launch::async, [&] { session.release_all(); });
+        await([&] {
+            std::lock_guard<std::mutex> state(session.state_mu_);
+            return session.releasing_;
+        });
+        request->finish(fallback);
+        transition.unlock();
+        releasing.get();
+        assert(request->outcome.load() == &playback::released);
+    }
+
+    static void synthesis(const PlaybackOutcome& competing, bool error, bool cancel_first) {
+        CoreSession session;
+        auto request = std::make_shared<ManualPlayback>();
+        KokoroTtsResult result;
+        if (error) result.error = "test failure";
+        if (cancel_first) request->finish(competing);
+        std::unique_lock<std::mutex> state(session.state_mu_);
+        session.tts_synth_in_flight_ = true;
+        auto worker = std::async(std::launch::async, [&] {
+            session.finish_synthesis(request, result, false);
+        });
+        await([&] { return !session.tts_synth_in_flight_.load(); });
+        request->finish(competing);
+        state.unlock();
+        worker.get();
+        assert(request->outcome.load() == (cancel_first ? &competing :
+               error ? &playback::synthesis : &playback::silent));
+    }
+
+    static void invalid_calls() {
+        auto sink = std::make_shared<ManualSink>();
+        CoreSession session(nullptr, sink);
+        for (bool hot : {false, true}) {
+            if (hot) session.set_thermal_tier("HOT");
+            auto current = std::make_shared<ManualPlayback>();
+            session.register_manual(current);
+            session.tts_queue_.emplace_back();
+            const auto serial = session.playback_serial_;
+            const auto aborts = sink->aborts.load();
+            assert(!session.replay_text(" ", "zh", 1));
+            assert(!session.preview_voice("", "en", ""));
+            assert(!session.replay_text("test", "xx", 1));
+            assert(!session.preview_voice("", "xx", "test"));
+            if (hot) {
+                assert(!session.replay_text("test", "en", 1));
+                assert(!session.preview_voice("", "en", "test"));
+            }
+            assert(!current->outcome.load() && session.manual_request_ == current);
+            assert(session.playback_serial_ == serial && session.tts_queue_.size() == 1);
+            assert(sink->aborts == aborts);
+        }
+    }
+};
+}  // namespace offline_ai
+
 static void test_manual_results() {
+    CoreSessionPlaybackTest::release(playback::unexpected);
+    CoreSessionPlaybackTest::release(playback::model);
+    for (auto cause : {&playback::stopped, &playback::replaced, &playback::released}) {
+        CoreSessionPlaybackTest::synthesis(*cause, true, false);
+        CoreSessionPlaybackTest::synthesis(*cause, false, false);
+        CoreSessionPlaybackTest::synthesis(*cause, true, true);
+    }
+    CoreSessionPlaybackTest::invalid_calls();
     auto sink = std::make_shared<ManualSink>();
     CoreSession session(nullptr, sink);
     auto submit = [&] {
@@ -1403,11 +1490,25 @@ static void test_manual_results() {
         sink->hold = true;
         auto running = std::async(std::launch::async, [&] { return play(replay, "你好"); });
         assert(sink->draining.get_future().wait_for(std::chrono::seconds(20)) == std::future_status::ready);
+        assert(!session.preview_voice("", "zh", ""));
+        assert(!session.replay_text("test", "xx", 1));
+        assert(!replay->outcome.load() && sink->hold);
         auto preview = submit();
         assert(running.get() == &playback::replaced);
         assert(play(preview, "你好", true) == &playback::drained);
         assert(session.replay_text("你好", "zh", 1));
         assert(!session.preview_voice("", "zh", "🫧"));
+
+        auto active = submit();
+        sink->draining = std::promise<void>{};
+        sink->cancelled = std::promise<void>{};
+        sink->hold = true;
+        auto listening = std::async(std::launch::async, [&] { return play(active, "你好", true); });
+        assert(sink->draining.get_future().wait_for(std::chrono::seconds(20)) == std::future_status::ready);
+        session.release_all();
+        assert(listening.get() == &playback::released);
+        session.release_all();
+        assert(active->outcome.load() == &playback::released);
         std::cout << "[PASS] Matcha replay, no G2P tokens, preview recovery" << std::endl;
     }
 }

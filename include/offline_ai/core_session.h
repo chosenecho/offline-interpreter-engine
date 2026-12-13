@@ -225,6 +225,8 @@ public:
     static std::string serialize_engine_status_json(const CoreEngineStatus& st);
 
 private:
+    friend struct CoreSessionPlaybackTest;
+    void finish_synthesis(const ManualRequest& request, const KokoroTtsResult& kres, bool got_audio);
     struct SpeechSegment {
         int segment_id = 0;
         int64_t run_epoch = 0, record_serial = 0, capture_serial = 0, playback_serial = 0, start_ms = 0, end_ms = 0;
@@ -383,7 +385,14 @@ private:
                                        const std::string& lang_code, const std::string& speaker_key, float speed,
                                        bool manual, int64_t expected_serial, int64_t item_id, int64_t enqueued_at_ms,
                                        int inter_clause_pause_ms, const ManualRequest& request = {});
-    void replace_playback(const ManualRequest& next, const PlaybackOutcome& cause);
+    struct ManualInput {
+        const std::string& text;
+        const std::string& lang;
+        bool preview;
+    };
+    const PlaybackOutcome* manual_rejection_locked(const ManualInput& input) const;
+    bool replace_playback(const ManualRequest& next, const PlaybackOutcome& cause,
+                          const ManualInput* validate = nullptr);
     std::mutex playback_transition_mu_;
     ManualRequest manual_request_;
     std::optional<Utterance> flush_held_sentence_locked();
