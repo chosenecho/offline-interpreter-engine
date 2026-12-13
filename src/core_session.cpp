@@ -14,6 +14,7 @@
 #include "offline_ai/platform_hooks.h"
 #include "offline_ai/utf8_utils.h"
 #include "partial_timing.h"
+#include "speech_tempo.h"
 
 namespace offline_ai {
 
@@ -2213,9 +2214,7 @@ void CoreSession::drain_tts_queue() {
         auto clauses = utf8::char_count(item.text) > (cjk ? 90u : 220u)
             ? ClauseSplitter::split_for_streaming(item.text) : std::vector<std::string>{item.text};
         const size_t total_backlog = backlog_chars + (clauses.size() > 1 ? utf8::char_count(item.text) / 2 : 0);
-        float eff_speed = speed;
-        if (total_backlog >= (cjk ? 160u : 380u)) eff_speed = std::min(1.16f, speed + 0.10f);
-        else if (total_backlog >= (cjk ? 85u : 200u)) eff_speed = std::min(1.11f, speed + 0.05f);
+        const float eff_speed = playback_rate(speed, total_backlog, cjk);
 
         bool aborted = false;
         for (size_t ci = 0; ci < clauses.size(); ++ci) {
@@ -2375,7 +2374,7 @@ const PlaybackOutcome* CoreSession::manual_rejection_locked(const ManualInput& i
     if (releasing_) return &playback::released;
     if (utf8::trim(input.text).empty()) return &playback::empty;
     if (!KokoroTtsEngine::is_supported_lang(input.lang)) return &playback::language;
-    if (!input.preview && paused_) return &playback::paused;
+    if (!input.preview && paused_ && !config_.allow_replay_while_paused) return &playback::paused;
     if (is_thermal_hot_locked()) return &playback::hot;
     return nullptr;
 }

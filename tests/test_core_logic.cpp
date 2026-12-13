@@ -20,6 +20,7 @@
 #include "offline_ai/utf8_utils.h"
 #include "offline_ai/vad_endpoint.h"
 #include "../src/partial_timing.h"
+#include "../src/speech_tempo.h"
 
 using namespace offline_ai;
 
@@ -645,6 +646,31 @@ void test_core_session_state_undo_and_json() {
     std::cout << "[PASS] test_core_session_state_undo_and_json\n";
 }
 
+void test_speech_tempo() {
+    for (float rate : {1.2f, 1.4f}) {
+        for (size_t backlog : {0u, 85u, 160u, 400u}) {
+            assert(playback_rate(rate, backlog, true) == rate);
+            assert(playback_rate(rate, backlog, false) == rate);
+        }
+        // Each band has a different one-frame transient, including both ends.
+        const auto tempo = speech_tempo(rate);
+        assert(tempo.length_scale == speech_tempo(1.05f).length_scale);
+        assert(speech_tempo(0.9f).compression == 1.0f);
+        int frames = 40;
+        std::vector<float> mel(80 * frames, 0);
+        for (int k = 0; k < 80; ++k) mel[k * frames + k % frames] = float(k + 1);
+        compress_mel_time(mel, frames, tempo.compression);
+        assert(frames == (rate == 1.2f ? 35 : 30));
+        assert(mel.size() == 80u * frames);
+        for (int k = 0; k < 80; ++k) {
+            float sum = 0;
+            for (int i = 0; i < frames; ++i) sum += mel[k * frames + i];
+            assert(std::abs(sum * tempo.compression - (k + 1)) < 0.001f);
+        }
+    }
+    assert(playback_rate(0.9f, 200, true) > 0.9f);
+}
+
 void test_kokoro_tts_preprocess_and_speakers() {
     // Chinese decimals, percents, integers, and years
     assert(KokoroTtsEngine::preprocess_text("今年营收增长了1.6亿，同比增长23.5%。", "zh") ==
@@ -911,6 +937,25 @@ void test_core_session_lifecycle_fencing_and_teardown() {
     assert(!pausedPreview->outcome.load());
     session.run_manual(pausedPreview, "test", "en", "", -1, true);
     assert(pausedPreview->outcome.load() == &playback::missing);
+
+    // Explicit replay may reach synthesis without restarting capture or enabling auto TTS.
+    const int starts = mock_in->start_calls;
+    SessionConfig replay_cfg;
+    replay_cfg.muted = true;
+    replay_cfg.allow_replay_while_paused = true;
+    session.update_config(replay_cfg);
+    auto allowed = std::make_shared<ManualPlayback>();
+    session.register_manual(allowed);
+    session.run_manual(allowed, "test", "en", "", 1, false);
+    assert(allowed->outcome.load() == &playback::missing); // No model in this fixture.
+    replay_cfg.thermal_tier = "HOT";
+    session.update_config(replay_cfg);
+    auto hot = std::make_shared<ManualPlayback>();
+    session.register_manual(hot);
+    session.run_manual(hot, "test", "en", "", 1, false);
+    assert(hot->outcome.load() == &playback::hot);
+    assert(session.is_paused() && !mock_in->capturing && mock_in->start_calls == starts);
+    session.update_config(SessionConfig{});
 
     // 6. Mid-resume cancellation must close the resumed mic so it does not leak.
     const int stops_before_resume = mock_in->stop_calls;
@@ -1525,6 +1570,7 @@ int main() {
     test_sentence_committer_guards_and_soft_reset();
     test_transcript_assembler_hold_live_and_sentences();
     test_core_session_state_undo_and_json();
+    test_speech_tempo();
     test_kokoro_tts_preprocess_and_speakers();
     test_core_session_lifecycle_fencing_and_teardown();
     test_long_audio_quality_regressions();

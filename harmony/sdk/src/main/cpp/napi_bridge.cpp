@@ -354,6 +354,7 @@ napi_value CoreSessionUpdateConfig(napi_env e, napi_callback_info info) {
         c.multi_speaker_enabled = prop_bool(e, a[1], "multiSpeakerEnabled", true);
         c.thermal_tier = prop_str(e, a[1], "thermalTier", "NORMAL");
         c.ui_preview_suppressed = prop_bool(e, a[1], "uiPreviewSuppressed", false);
+    c.allow_replay_while_paused = prop_bool(e, a[1], "allowReplayWhilePaused", false);
         box->session->update_config(c);
     }
     return js_undef(e);
