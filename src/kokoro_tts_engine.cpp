@@ -11,6 +11,7 @@
 #include "offline_ai/platform_hooks.h"
 #include "offline_ai/text_processing.h"
 #include "offline_ai/utf8_utils.h"
+#include "speech_tempo.h"
 
 namespace offline_ai {
 namespace {
@@ -671,8 +672,7 @@ KokoroTtsResult KokoroTtsEngine::synthesize_stream(
     res.g2p_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tg0).count();
     if (chunks.empty()) { res.error = "TTS G2P produced 0 tokens"; return res; }
 
-    const float clamped_speed = std::max(0.7f, std::min(1.5f, speed));
-    const float length_scale = std::max(0.95f, std::min(1.40f, 1.14f / clamped_speed));
+    const auto tempo = speech_tempo(speed);
     for (size_t ci = 0; ci < chunks.size(); ++ci) {
         if (cancel_flag && cancel_flag->load(std::memory_order_acquire)) { res.cancelled = true; break; }
         const auto& inner = chunks[ci];
@@ -681,9 +681,10 @@ KokoroTtsResult KokoroTtsEngine::synthesize_stream(
         std::vector<float> mel, mag, cx, cy, pcm;
         int n_frames = 0, n_bins = 0;
         std::string run_err;
-        if (!ort_.run_matcha_acoustic(inner.data(), inner.size(), 0.667f, length_scale, mel, n_frames, run_err)) {
+        if (!ort_.run_matcha_acoustic(inner.data(), inner.size(), 0.667f, tempo.length_scale, mel, n_frames, run_err)) {
             res.error = "Matcha acoustic inference failed: " + run_err; break;
         }
+        compress_mel_time(mel, n_frames, tempo.compression);
         if (!vocos_ort_.run_vocos_16k(mel.data(), n_frames, mag, cx, cy, n_bins, run_err)) {
             res.error = "Vocos inference failed: " + run_err; break;
         }
