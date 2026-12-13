@@ -63,7 +63,7 @@ class PlaybackView {
 | --- | --- | --- |
 | COMPLETED | drained | 输出适配器按现有排空规则正常结束，无法据此确认听感 |
 | CANCELLED | user_stop、replaced、session_released | 停止或会话操作取消、被新请求替换、会话释放 |
-| BLOCKED | paused、thermal_hot | 暂停限制重播，过热限制重播和试听 |
+| BLOCKED | paused、thermal_hot | 暂停默认限制重播，过热限制重播和试听 |
 | INVALID_REQUEST | empty_text、unsupported_language、invalid_session | 输入或句柄无效 |
 | MODEL_UNAVAILABLE | not_ready、load_failed | 未就绪或按需加载失败 |
 | SYNTHESIS_FAILED | engine_error、no_audio | 发音转换或推理报错，或未生成音频 |
@@ -72,5 +72,7 @@ class PlaybackView {
 | INTERNAL_ERROR | scheduler_unavailable、unexpected_error | 任务无法调度或内部错误 |
 
 新接口发生模型、合成、输出或内部错误时，通过现有会话事件回调投递 `manualPlaybackError`。载荷为结果同形的 JSON 字符串。事件只用于诊断，可能晚于 Promise 到达或在会话释放时被丢弃。按 requestId 关联，不要重复提示。旧 `outputMuted` 和 `playbackModelPending` 仍是会话级通知，不可用于归因到某个请求。
+
+鸿蒙宿主可以在每次更新 `NativeSessionConfig` 时传入 `allowReplayWhilePaused: true`，允许暂停收音后主动发起字幕重播。默认值为 false。暂停操作仍会中断当时的播放，之后的手动重播不会恢复麦克风或自动播报。温控和私密输出限制依然生效。
 
 旧 `coreSessionReplayTextAsync` 和 `coreSessionPreviewVoiceAsync` 保留 Promise<boolean>，仅完成返回 true。没有输出适配器时手动播放返回 false。主动停止继续使用 `coreSessionCancelPlayback(handle)`。Android 和公开 C API 未新增入口。

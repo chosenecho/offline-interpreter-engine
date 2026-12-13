@@ -912,6 +912,25 @@ void test_core_session_lifecycle_fencing_and_teardown() {
     session.run_manual(pausedPreview, "test", "en", "", -1, true);
     assert(pausedPreview->outcome.load() == &playback::missing);
 
+    // Explicit replay may reach synthesis without restarting capture or enabling auto TTS.
+    const int starts = mock_in->start_calls;
+    SessionConfig replay_cfg;
+    replay_cfg.muted = true;
+    replay_cfg.allow_replay_while_paused = true;
+    session.update_config(replay_cfg);
+    auto allowed = std::make_shared<ManualPlayback>();
+    session.register_manual(allowed);
+    session.run_manual(allowed, "test", "en", "", 1, false);
+    assert(allowed->outcome.load() == &playback::missing); // No model in this fixture.
+    replay_cfg.thermal_tier = "HOT";
+    session.update_config(replay_cfg);
+    auto hot = std::make_shared<ManualPlayback>();
+    session.register_manual(hot);
+    session.run_manual(hot, "test", "en", "", 1, false);
+    assert(hot->outcome.load() == &playback::hot);
+    assert(session.is_paused() && !mock_in->capturing && mock_in->start_calls == starts);
+    session.update_config(SessionConfig{});
+
     // 6. Mid-resume cancellation must close the resumed mic so it does not leak.
     const int stops_before_resume = mock_in->stop_calls;
     mock_in->on_start_hook = [&]() {

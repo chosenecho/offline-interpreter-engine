@@ -16,6 +16,7 @@ export interface NativeSessionConfig {
   targetLangCode: string; lockedSourceLang: string; hotwordsCsv: string; vadPresetId: string; sensitivityId: string;
   speechSpeedRate: number; ttsSpeakerKey: string; muted: boolean; voiceprintEnabled: boolean;
   multiSpeakerEnabled: boolean; thermalTier: string; uiPreviewSuppressed: boolean;
+  allowReplayWhilePaused?: boolean;
 }
 export interface NativeAudioRouteInfo { builtInMicName: string; isBuiltInMicAvailable: boolean; isMicLocked: boolean; }
 export interface NativeEnrollResult { ok: boolean; errorMessage: string; anchors: Float32Array[]; }

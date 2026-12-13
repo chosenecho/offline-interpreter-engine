@@ -133,6 +133,7 @@ struct SessionConfig {
     std::string thermal_tier = "NORMAL";
     float speech_speed_rate = 1.05f;
     bool muted = false, voiceprint_enabled = true, multi_speaker_enabled = true, ui_preview_suppressed = false;
+    bool allow_replay_while_paused = false;
 };
 
 struct SessionEvent { std::string type, payload_json; };

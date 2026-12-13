@@ -2375,7 +2375,7 @@ const PlaybackOutcome* CoreSession::manual_rejection_locked(const ManualInput& i
     if (releasing_) return &playback::released;
     if (utf8::trim(input.text).empty()) return &playback::empty;
     if (!KokoroTtsEngine::is_supported_lang(input.lang)) return &playback::language;
-    if (!input.preview && paused_) return &playback::paused;
+    if (!input.preview && paused_ && !config_.allow_replay_while_paused) return &playback::paused;
     if (is_thermal_hot_locked()) return &playback::hot;
     return nullptr;
 }
