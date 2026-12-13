@@ -1,6 +1,7 @@
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { abilityAccessCtrl, common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
-import { Microphone, PcmInterpreter } from 'offline-interpreter-engine';
+import engine, { NativeTtsModelConfig, Microphone, PcmInterpreter } from 'offline-interpreter-engine';
 
 interface Card {
   speakerId: string | null;
@@ -177,7 +178,63 @@ struct Index {
     }
   }
 
-  onPageHide(): void { this.stop(); }
+  @State private manualReady: boolean = false;
+  @State private playback: string = '';
+  private session: number = 0;
+  private latest: string = '';
+
+  private async prepareManual(): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    const path = context.filesDir + '/models/matcha-zh-en/';
+    const config: NativeTtsModelConfig = {
+      kokoroOnnxPath: path + 'model-steps-3.onnx', kokoroVoicesPath: path + 'vocos-16khz-univ.onnx',
+      kokoroTokensPath: path + 'tokens.txt', kokoroLexiconZhPath: path + 'lexicon.txt',
+      kokoroLexiconEnPath: path + 'lexicon-us-en.txt', kokoroThreads: 2
+    };
+    if (!this.session) {
+      this.session = engine.coreSessionCreate((kind: string, payload: string) => {
+        if (kind === 'manualPlaybackError') hilog.info(0x3201, 'OiManual', 'error %{public}s', payload);
+      });
+    }
+    const handle = this.session;
+    const status = await engine.coreSessionInitTtsAsync(handle, config);
+    if (handle !== this.session) return;
+    this.manualReady = status.ttsReady;
+    this.playback = this.manualReady ? '请连接耳机后播放' : '请准备 files/models/matcha-zh-en';
+  }
+
+  private async playManual(mode: number): Promise<void> {
+    const request = mode === 2 ?
+      engine.coreSessionPreviewVoiceWithResult(this.session, '', 'zh', '你好，这是音色试听。') :
+      engine.coreSessionReplayTextWithResult(this.session, mode === 0 ?
+        '欢迎使用离线同传。现在正在测试整条字幕重播。' : '现在正在测试分句重播。', 'zh', 1);
+    this.latest = request.requestId;
+    this.playback = '播放中 ' + this.latest;
+    const result = await request.result;
+    hilog.info(0x3201, 'OiManual', 'result %{public}s', JSON.stringify(result));
+    if (result.requestId !== this.latest) return;
+    switch (result.status) {
+      case 'COMPLETED': this.playback = '播放完成'; break;
+      case 'CANCELLED': this.playback = ''; break;
+      case 'BLOCKED': this.playback = result.reason === 'paused' ? '请先恢复听译' : '设备温度过高，请稍后重试'; break;
+      case 'MODEL_UNAVAILABLE': this.playback = result.reason === 'load_failed' ?
+        '播报模型加载失败，请检查播报包' : '播报模型尚未就绪'; break;
+      case 'SYNTHESIS_FAILED': this.playback = '本次语音合成失败，请重试'; break;
+      case 'OUTPUT_UNAVAILABLE': this.playback = '当前无法播放声音，请检查音频输出'; break;
+      case 'OUTPUT_INTERRUPTED': this.playback = result.reason === 'route_changed' ?
+        '音频输出设备已变化，播放已停止' : '音频输出已中断'; break;
+      default: this.playback = '本次播放异常，请重试';
+    }
+  }
+
+  onPageHide(): void {
+    this.latest = '';
+    if (this.session) engine.coreSessionRelease(this.session);
+    this.session = 0;
+    this.manualReady = false;
+    this.playback = '';
+    this.stop();
+  }
 
   build() {
     Scroll() {
@@ -201,6 +258,17 @@ struct Index {
           Text(this.outputNotice)
         }
         Text(this.message)
+        Button('准备手动播放').enabled(!this.manualReady && !this.listening && !this.busy)
+          .onClick(() => { this.prepareManual(); })
+        if (this.manualReady) {
+          Row({ space: 6 }) {
+            Button('整条').onClick(() => { this.playManual(0); })
+            Button('分句').onClick(() => { this.playManual(1); })
+            Button('试听').onClick(() => { this.playManual(2); })
+          }
+          Button('停止播放').onClick(() => { engine.coreSessionCancelPlayback(this.session); })
+        }
+        Text(this.playback)
       }.padding(24).width('100%')
     }
   }

@@ -252,7 +252,7 @@ void CoreSession::reset_active_stream_locked(bool finalize_live_card, bool* subs
     { std::lock_guard<std::mutex> vlk(vad_mu_); vad_.reset(); }
 }
 
-std::shared_ptr<KokoroTtsEngine> CoreSession::ensure_kokoro_loaded() {
+std::shared_ptr<KokoroTtsEngine> CoreSession::ensure_kokoro_loaded(const ManualRequest& request) {
     {
         std::lock_guard<std::mutex> lk(state_mu_);
         if (releasing_) return nullptr;
@@ -272,6 +272,7 @@ std::shared_ptr<KokoroTtsEngine> CoreSession::ensure_kokoro_loaded() {
     std::string kerr;
     if (!keng->init(cfg.kokoro_onnx_path, cfg.kokoro_voices_path, cfg.kokoro_tokens_path,
                     cfg.kokoro_lexicon_zh_path, cfg.kokoro_lexicon_en_path, cfg.kokoro_threads, kerr)) {
+        if (request) request->finish(playback::load_failed);
         log_warn("CoreSession", "Lazy Matcha-TTS init failed: %s", kerr.c_str());
         return nullptr;
     }
@@ -566,7 +567,12 @@ bool CoreSession::unload_models_if_idle() {
 CoreEngineStatus CoreSession::engine_status() const { std::lock_guard<std::mutex> lk(state_mu_); return engine_status_; }
 
 void CoreSession::release_all() {
-    { std::lock_guard<std::mutex> lk(state_mu_); releasing_ = true; }
+    {
+        std::lock_guard<std::mutex> lk(state_mu_);
+        // Publish the cause before a worker can observe teardown and fail.
+        if (manual_request_) manual_request_->finish(playback::released);
+        releasing_ = true;
+    }
     stop();
     cancel_playback();
     wait_for_all_tasks_idle();
@@ -613,7 +619,7 @@ void CoreSession::update_config(const SessionConfig& cfg) {
         { std::lock_guard<std::mutex> lk(state_mu_); engine_status_.segmenter_backend = label; }
         emit_engine_status();
     }
-    if (cancel_tts) cancel_playback();
+    if (cancel_tts) replace_playback({}, cfg.thermal_tier == "HOT" ? playback::hot : playback::stopped);
     if (unload_tts) unload_tts_model();
     if (emit_subs) emit_subtitles_snapshot();
 }
@@ -638,7 +644,7 @@ void CoreSession::set_ui_preview_suppressed(bool suppressed) {
 void CoreSession::set_thermal_tier(const std::string& tier) {
     bool cancel_now = false;
     { std::lock_guard<std::mutex> lk(state_mu_); config_.thermal_tier = tier; cancel_now = (tier == "HOT"); }
-    if (cancel_now) cancel_playback();
+    if (cancel_now) replace_playback({}, playback::hot);
 }
 
 void CoreSession::handle_memory_pressure(bool severe) {
@@ -711,7 +717,7 @@ bool CoreSession::set_paused(bool paused) {
     }
 
     if (paused) {
-        cancel_playback();
+        replace_playback({}, playback::paused);
         emit_event("audioLevel", "0");
         if (flushed_sent) enqueue_translation(*flushed_sent);
         if (audio_in_ && !audio_in_->stop_capture()) {
@@ -2130,10 +2136,14 @@ void CoreSession::drain_tts_queue() {
     };
     auto reset_stream = [&](bool do_abort) {
         record_stream_telemetry();
-        if (do_abort && audio_out_) audio_out_->abort_all();
+        if (stream_token > 0) {
+            std::lock_guard<std::mutex> transition(playback_transition_mu_);
+            auto expected = stream_token;
+            if (active_tts_stream_token_.compare_exchange_strong(expected, 0) && do_abort && audio_out_)
+                audio_out_->abort_all();
+        }
         stream_token = 0; stream_serial = -1; pushed_any = false; prev_pushed_item_id = -1;
         card_markers.clear();
-        active_tts_stream_token_.store(0, std::memory_order_release);
     };
 
     while (true) {
@@ -2245,7 +2255,7 @@ void CoreSession::drain_tts_queue() {
     if (audio_out_ && stream_token > 0) {
         record_stream_telemetry();
         (void)audio_out_->end_and_wait_drain(stream_token);
-        active_tts_stream_token_.store(0, std::memory_order_release);
+        active_tts_stream_token_.compare_exchange_strong(stream_token, 0);
     }
     if (announced_item_id >= 0) {
         bool clear = false;
@@ -2254,10 +2264,21 @@ void CoreSession::drain_tts_queue() {
     }
 }
 
+void CoreSession::finish_synthesis(const ManualRequest& request, const KokoroTtsResult& kres, bool got_audio) {
+    // Record failure before publishing idle or blocking on ASR scheduling.
+    if (request) {
+        if (!kres.error.empty()) request->finish(playback::synthesis);
+        else if (kres.cancelled) request->finish(playback::unexpected);
+        else if (!got_audio) request->finish(playback::silent);
+    }
+    tts_synth_in_flight_.store(false, std::memory_order_release);
+    maybe_kick_live_partial();
+}
+
 bool CoreSession::synthesize_clause_into_stream(
     int64_t& stream_token, bool& pushed_any, const std::string& text, const std::string& lang_code,
     const std::string& speaker_key, float speed, bool manual, int64_t expected_serial,
-    int64_t item_id, int64_t enqueued_at_ms, int inter_clause_pause_ms
+    int64_t item_id, int64_t enqueued_at_ms, int inter_clause_pause_ms, const ManualRequest& request
 ) {
     const std::string clean = utf8::trim(text);
     if (clean.empty() || !KokoroTtsEngine::is_supported_lang(lang_code)) return false;
@@ -2265,8 +2286,12 @@ bool CoreSession::synthesize_clause_into_stream(
         std::lock_guard<std::mutex> lk(state_mu_);
         if (releasing_ || playback_serial_ != expected_serial) return false;
     }
-    auto tts_ref = ensure_kokoro_loaded();
-    if (!tts_ref || !tts_ref->is_ready()) { emit_event("playbackModelPending", "true"); return false; }
+    auto tts_ref = ensure_kokoro_loaded(request);
+    if (!tts_ref || !tts_ref->is_ready()) {
+        if (!request || request->finish(playback::model) || request->outcome.load() == &playback::load_failed)
+            emit_event("playbackModelPending", "true");
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lk(state_mu_);
         if (releasing_ || playback_serial_ != expected_serial) return false;
@@ -2275,8 +2300,16 @@ bool CoreSession::synthesize_clause_into_stream(
 
     const int sr = tts_ref->sample_rate();
     if (audio_out_ && stream_token <= 0) {
-        stream_token = audio_out_->start_stream(sr, 1.0f, manual);
-        if (stream_token <= 0) return false;
+        std::lock_guard<std::mutex> transition(playback_transition_mu_);
+        {
+            std::lock_guard<std::mutex> lk(state_mu_);
+            if (releasing_ || playback_serial_ != expected_serial) return false;
+        }
+        stream_token = request ? audio_out_->start_manual(sr, request) : audio_out_->start_stream(sr, 1.0f, manual);
+        if (stream_token <= 0) {
+            if (request) request->finish(playback::start);
+            return false;
+        }
         active_tts_stream_token_.store(stream_token, std::memory_order_release);
         pushed_any = false;
         std::lock_guard<std::mutex> lk(state_mu_);
@@ -2287,7 +2320,7 @@ bool CoreSession::synthesize_clause_into_stream(
     int64_t first_push_ms = 0;
     std::vector<int16_t> i16;
     auto push_cb = [&](const float* pcm, size_t n, int, bool) -> bool {
-        if (tts_cancel_flag_.load(std::memory_order_acquire)) return false;
+        if (tts_cancel_flag_.load(std::memory_order_acquire) || (request && request->outcome.load())) return false;
         { std::lock_guard<std::mutex> lk(state_mu_); if (releasing_ || playback_serial_ != expected_serial) return false; }
         if (!pcm || n == 0) return true;
         got_audio = true;
@@ -2308,9 +2341,7 @@ bool CoreSession::synthesize_clause_into_stream(
 
     tts_synth_in_flight_.store(true, std::memory_order_release);
     const auto kres = tts_ref->synthesize_stream(clean, lang_code, speaker_key, std::max(0.7f, std::min(1.6f, speed)), push_cb, &tts_cancel_flag_);
-    tts_synth_in_flight_.store(false, std::memory_order_release);
-    maybe_kick_live_partial();
-
+    finish_synthesis(request, kres, got_audio);
     const double aud_sec = kres.num_samples > 0 ? static_cast<double>(kres.num_samples) / sr : 0.0;
     const int64_t aud_ms = static_cast<int64_t>(std::llround(aud_sec * 1000.0));
     const double rtf = aud_sec > 0.0 ? (static_cast<double>(kres.total_ms) / 1000.0) / aud_sec : 0.0;
@@ -2340,78 +2371,133 @@ bool CoreSession::synthesize_clause_into_stream(
     return ok;
 }
 
-bool CoreSession::run_manual_tts(
-    const std::string& text, const std::string& lang_code, const std::string& speaker_key,
-    int64_t record_id, bool check_paused, bool emit_highlight
-) {
-    if (utf8::trim(text).empty() || !KokoroTtsEngine::is_supported_lang(lang_code)) return false;
-    std::string spk = speaker_key;
-    float speed = 1.05f;
+const PlaybackOutcome* CoreSession::manual_rejection_locked(const ManualInput& input) const {
+    if (releasing_) return &playback::released;
+    if (utf8::trim(input.text).empty()) return &playback::empty;
+    if (!KokoroTtsEngine::is_supported_lang(input.lang)) return &playback::language;
+    if (!input.preview && paused_) return &playback::paused;
+    if (is_thermal_hot_locked()) return &playback::hot;
+    return nullptr;
+}
+
+void CoreSession::run_manual(const ManualRequest& request, const std::string& text, const std::string& lang_code,
+                             const std::string& speaker, int64_t record_id, bool preview) {
+    std::string spk = utf8::ascii_tolower(utf8::trim(speaker));
+    float speed;
+    int64_t ticket;
     {
         std::lock_guard<std::mutex> lk(state_mu_);
-        if (releasing_ || (check_paused && paused_) || is_thermal_hot_locked()) return false;
+        if (manual_request_ != request) request->finish(playback::replaced);
+        else if (const auto* reason = manual_rejection_locked({text, lang_code, preview})) request->finish(*reason);
+        else if (!audio_out_) request->finish(playback::missing);
+        if (request->outcome.load()) {
+            if (manual_request_ == request) manual_request_.reset();
+            return;
+        }
+        ticket = manual_playback_ticket_ = playback_serial_;
         if (spk.empty()) spk = config_.tts_speaker_key;
         speed = config_.speech_speed_rate;
         ++manual_tts_in_flight_;
     }
     ActiveTaskGuard mg{state_mu_, manual_tts_in_flight_, idle_cv_};
-    cancel_playback();
-    int64_t ticket = 0;
-    {
-        std::lock_guard<std::mutex> lk(state_mu_);
-        if (releasing_) return false;
-        ticket = manual_playback_ticket_ = playback_serial_;
-    }
-    if (emit_highlight && record_id >= 0) emit_event("playingSubtitle", std::to_string(record_id));
-
+    if (!preview && record_id >= 0) emit_event("playingSubtitle", std::to_string(record_id));
     bool all_ok = true, pushed_any = false;
     int64_t stream_token = 0;
-    const auto clauses = utf8::char_count(text) > (is_cjk_lang(lang_code) ? 110u : 260u)
-        ? ClauseSplitter::split_for_streaming(text) : std::vector<std::string>{text};
-    for (const auto& cl : clauses) {
-        { std::lock_guard<std::mutex> lk(state_mu_); if (releasing_ || manual_playback_ticket_ != ticket) { all_ok = false; break; } }
-        if (!synthesize_clause_into_stream(stream_token, pushed_any, cl, lang_code, spk, speed, true, ticket, record_id, now_epoch_ms(), pushed_any ? 140 : 0)) {
-            all_ok = false; break;
+    try {
+        const auto clauses = utf8::char_count(text) > (is_cjk_lang(lang_code) ? 110u : 260u)
+            ? ClauseSplitter::split_for_streaming(text) : std::vector<std::string>{text};
+        for (const auto& cl : clauses) {
+            if (request->outcome.load()) break;
+            if (!synthesize_clause_into_stream(stream_token, pushed_any, cl, lang_code, spk, speed,
+                                               true, ticket, record_id, now_epoch_ms(), pushed_any ? 140 : 0, request)) {
+                all_ok = false;
+                break;
+            }
+        }
+        const auto* outcome = request->outcome.load();
+        // A device failure can stop synthesis too. Let the adapter send outputMuted.
+        const bool failed_output = outcome == &playback::changed || outcome == &playback::renderer ||
+                                   outcome == &playback::interrupted;
+        if (stream_token && ((!outcome && all_ok) || failed_output)) {
+            const bool drained = audio_out_->end_and_wait_drain(stream_token);
+            request->finish(drained ? playback::drained : playback::renderer);
+        } else {
+            request->finish(all_ok ? playback::silent : playback::unexpected);
+        }
+    } catch (...) {
+        all_ok = false;
+        tts_synth_in_flight_.store(false, std::memory_order_release);
+        request->finish(playback::unexpected);
+    }
+
+    bool resume = false, owned = false;
+    {
+        std::lock_guard<std::mutex> transition(playback_transition_mu_);
+        {
+            std::lock_guard<std::mutex> lk(state_mu_);
+            if (manual_request_ == request) {
+                manual_request_.reset();
+                manual_playback_ticket_ = 0;
+                owned = true;
+                resume = !releasing_ && !tts_queue_.empty();
+            }
+        }
+        if (owned && stream_token) {
+            if (!all_ok) audio_out_->abort_all();
+            active_tts_stream_token_.compare_exchange_strong(stream_token, 0);
         }
     }
-    if (audio_out_ && stream_token > 0) {
-        if (all_ok) all_ok = audio_out_->end_and_wait_drain(stream_token);
-        else audio_out_->abort_all();
-        active_tts_stream_token_.store(0, std::memory_order_release);
-    }
-    bool resume_q = false, owned = false;
-    {
-        std::lock_guard<std::mutex> lk(state_mu_);
-        if (manual_playback_ticket_ == ticket) { manual_playback_ticket_ = 0; owned = true; resume_q = !releasing_ && !tts_queue_.empty(); }
-        else all_ok = false;
-    }
-    if (emit_highlight && owned) emit_event("playingSubtitle", "-1");
-    if (resume_q) kick_tts_playback();
-    return all_ok;
+    if (owned && !preview) emit_event("playingSubtitle", "-1");
+    if (resume) kick_tts_playback();
 }
 
-bool CoreSession::replay_text(const std::string& text, const std::string& target_lang_code, int64_t record_id) {
-    return run_manual_tts(text, target_lang_code, "", record_id, true, true);
+bool CoreSession::replay_text(const std::string& text, const std::string& lang, int64_t record_id) {
+    auto request = std::make_shared<ManualPlayback>();
+    const ManualInput input{text, lang, false};
+    if (!replace_playback(request, playback::replaced, &input)) return false;
+    run_manual(request, text, lang, "", record_id, false);
+    return request->outcome.load() == &playback::drained;
 }
 
-bool CoreSession::preview_voice(const std::string& speaker_key, const std::string& sample_lang, const std::string& sample_text) {
-    return run_manual_tts(sample_text, sample_lang, utf8::ascii_tolower(utf8::trim(speaker_key)), -1, false, false);
+bool CoreSession::preview_voice(const std::string& speaker, const std::string& lang, const std::string& text) {
+    auto request = std::make_shared<ManualPlayback>();
+    const ManualInput input{text, lang, true};
+    if (!replace_playback(request, playback::replaced, &input)) return false;
+    run_manual(request, text, lang, speaker, -1, true);
+    return request->outcome.load() == &playback::drained;
+}
+
+void CoreSession::register_manual(const ManualRequest& request) {
+    replace_playback(request, playback::replaced);
 }
 
 void CoreSession::cancel_playback() {
-    tts_cancel_flag_.store(true, std::memory_order_release);
-    active_tts_stream_token_.store(0, std::memory_order_release);
+    replace_playback({}, playback::stopped);
+}
+
+bool CoreSession::replace_playback(const ManualRequest& next, const PlaybackOutcome& cause,
+                                   const ManualInput* validate) {
     {
-        std::lock_guard<std::mutex> lk(state_mu_);
-        ++playback_serial_;
-        tts_cancel_flag_.store(true, std::memory_order_release);
-        manual_playback_ticket_ = 0;
-        tts_queue_.clear();
-        tts_stream_states_.clear();
-        active_tts_item_id_ = -1;
+        std::lock_guard<std::mutex> transition(playback_transition_mu_);
+        {
+            std::lock_guard<std::mutex> lk(state_mu_);
+            // Legacy synchronous calls must reject invalid input before interrupting playback.
+            if (validate && manual_rejection_locked(*validate)) return false;
+            if (manual_request_) manual_request_->finish(releasing_ ? playback::released : cause);
+            manual_request_ = next;
+            if (next && releasing_) next->finish(playback::released);
+            active_tts_stream_token_.store(0, std::memory_order_release);
+            ++playback_serial_;
+            tts_cancel_flag_.store(true, std::memory_order_release);
+            manual_playback_ticket_ = 0;
+            tts_queue_.clear();
+            tts_stream_states_.clear();
+            active_tts_item_id_ = -1;
+        }
+        if (audio_out_) { audio_out_->wake_waiters(); audio_out_->abort_all(); }
     }
-    if (audio_out_) { audio_out_->wake_waiters(); audio_out_->abort_all(); }
     emit_event("playingSubtitle", "-1");
+    return true;
 }
 
 // ---- Voiceprint Enrollment & Session State ----

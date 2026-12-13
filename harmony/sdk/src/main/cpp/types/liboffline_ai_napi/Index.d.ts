@@ -49,6 +49,23 @@ export const coreSessionSetPausedAsync: (handle: number, paused: boolean) => Pro
 export const coreSessionStopAsync: (handle: number) => Promise<boolean>;
 export const coreSessionCancelPendingCapture: (handle: number) => void;
 export const coreSessionWaitIdleAsync: (handle: number) => Promise<void>;
+export type ManualPlaybackStatus = 'COMPLETED' | 'CANCELLED' | 'BLOCKED' | 'INVALID_REQUEST' |
+  'MODEL_UNAVAILABLE' | 'SYNTHESIS_FAILED' | 'OUTPUT_UNAVAILABLE' | 'OUTPUT_INTERRUPTED' | 'INTERNAL_ERROR';
+export type ManualPlaybackReason = 'drained' | 'replaced' | 'user_stop' | 'session_released' | 'paused' |
+  'thermal_hot' | 'empty_text' | 'unsupported_language' | 'invalid_session' | 'not_ready' | 'load_failed' | 'engine_error' |
+  'no_audio' | 'no_sink' | 'no_private_route' | 'renderer_start_failed' | 'route_changed' | 'interrupted' |
+  'renderer_error' | 'scheduler_unavailable' | 'unexpected_error';
+export interface NativeManualPlaybackResult {
+  requestId: string;
+  status: ManualPlaybackStatus;
+  reason: ManualPlaybackReason;
+}
+export interface NativeManualPlaybackRequest {
+  requestId: string;
+  result: Promise<NativeManualPlaybackResult>;
+}
+export const coreSessionReplayTextWithResult: (handle: number, text: string, targetLang: string, recordId: number) => NativeManualPlaybackRequest;
+export const coreSessionPreviewVoiceWithResult: (handle: number, speakerKey: string, sampleLang: string, sampleText: string) => NativeManualPlaybackRequest;
 export const coreSessionReplayTextAsync: (handle: number, text: string, targetLang: string, recordId: number) => Promise<boolean>;
 export const coreSessionPreviewVoiceAsync: (handle: number, speakerKey: string, sampleLang: string, sampleText: string) => Promise<boolean>;
 export const coreSessionCancelPlayback: (handle: number) => void;

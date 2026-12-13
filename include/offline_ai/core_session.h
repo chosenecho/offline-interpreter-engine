@@ -48,10 +48,52 @@ struct AudioStreamStats {
     bool active = false;
 };
 
+// Static outcomes let the audio callback publish the first cause without allocation.
+struct PlaybackOutcome {
+    const char* status;
+    const char* reason;
+};
+namespace playback {
+    inline constexpr PlaybackOutcome drained{"COMPLETED", "drained"};
+    inline constexpr PlaybackOutcome replaced{"CANCELLED", "replaced"};
+    inline constexpr PlaybackOutcome stopped{"CANCELLED", "user_stop"};
+    inline constexpr PlaybackOutcome released{"CANCELLED", "session_released"};
+    inline constexpr PlaybackOutcome paused{"BLOCKED", "paused"};
+    inline constexpr PlaybackOutcome hot{"BLOCKED", "thermal_hot"};
+    inline constexpr PlaybackOutcome empty{"INVALID_REQUEST", "empty_text"};
+    inline constexpr PlaybackOutcome language{"INVALID_REQUEST", "unsupported_language"};
+    inline constexpr PlaybackOutcome invalid{"INVALID_REQUEST", "invalid_session"};
+    inline constexpr PlaybackOutcome load_failed{"MODEL_UNAVAILABLE", "load_failed"};
+    inline constexpr PlaybackOutcome model{"MODEL_UNAVAILABLE", "not_ready"};
+    inline constexpr PlaybackOutcome synthesis{"SYNTHESIS_FAILED", "engine_error"};
+    inline constexpr PlaybackOutcome silent{"SYNTHESIS_FAILED", "no_audio"};
+    inline constexpr PlaybackOutcome missing{"OUTPUT_UNAVAILABLE", "no_sink"};
+    inline constexpr PlaybackOutcome route{"OUTPUT_UNAVAILABLE", "no_private_route"};
+    inline constexpr PlaybackOutcome start{"OUTPUT_UNAVAILABLE", "renderer_start_failed"};
+    inline constexpr PlaybackOutcome changed{"OUTPUT_INTERRUPTED", "route_changed"};
+    inline constexpr PlaybackOutcome interrupted{"OUTPUT_INTERRUPTED", "interrupted"};
+    inline constexpr PlaybackOutcome renderer{"OUTPUT_INTERRUPTED", "renderer_error"};
+    inline constexpr PlaybackOutcome scheduler{"INTERNAL_ERROR", "scheduler_unavailable"};
+    inline constexpr PlaybackOutcome unexpected{"INTERNAL_ERROR", "unexpected_error"};
+}
+
+struct ManualPlayback {
+    inline static std::atomic<uint64_t> sequence{0};
+    const std::string id = std::to_string(++sequence);
+    std::atomic<const PlaybackOutcome*> outcome{nullptr};
+    // Only pass static playback constants.
+    bool finish(const PlaybackOutcome& result) {
+        const PlaybackOutcome* pending = nullptr;
+        return outcome.compare_exchange_strong(pending, &result);
+    }
+};
+using ManualRequest = std::shared_ptr<ManualPlayback>;
+
 class AudioOutputAdapter {
 public:
     virtual ~AudioOutputAdapter() = default;
     virtual int64_t start_stream(int sample_rate_hz, float speed, bool manual) = 0;
+    virtual int64_t start_manual(int hz, const ManualRequest&) { return start_stream(hz, 1.0f, true); }
     virtual void push_pcm_int16(int64_t token, const int16_t* pcm, size_t n_samples) = 0;
     virtual void push_subtitle_pcm(int64_t token, int64_t /*subtitle_id*/, const int16_t* pcm, size_t n) {
         push_pcm_int16(token, pcm, n);
@@ -152,6 +194,9 @@ public:
     bool replay_text(const std::string& text, const std::string& target_lang_code, int64_t record_id = -1);
     bool preview_voice(const std::string& speaker_key, const std::string& sample_lang, const std::string& sample_text);
     void cancel_playback();
+    void register_manual(const ManualRequest& request);
+    void run_manual(const ManualRequest& request, const std::string& text, const std::string& lang,
+                    const std::string& speaker, int64_t record_id, bool preview);
 
     EnrollResult enroll_self_voiceprint(int duration_ms, std::function<void(float progress, float rms)> on_progress);
     EnrollResult enroll_voiceprint_pcm(const float* clip, size_t samples);
@@ -180,6 +225,8 @@ public:
     static std::string serialize_engine_status_json(const CoreEngineStatus& st);
 
 private:
+    friend struct CoreSessionPlaybackTest;
+    void finish_synthesis(const ManualRequest& request, const KokoroTtsResult& kres, bool got_audio);
     struct SpeechSegment {
         int segment_id = 0;
         int64_t run_epoch = 0, record_serial = 0, capture_serial = 0, playback_serial = 0, start_ms = 0, end_ms = 0;
@@ -286,7 +333,7 @@ private:
     bool is_tts_ready_for_lang_locked(const std::string& lang_code) const;
     bool finish_or_discard_live_locked(const LiveUtteranceState& live);
     void reset_active_stream_locked(bool finalize_live_card, bool* subs_changed = nullptr);
-    std::shared_ptr<KokoroTtsEngine> ensure_kokoro_loaded();
+    std::shared_ptr<KokoroTtsEngine> ensure_kokoro_loaded(const ManualRequest& request = {});
     bool start_mic_impl(const std::string& session_id, std::optional<uint64_t> expected_intent_gen);
     void schedule_asr_stream_reset(const std::shared_ptr<Qwen3AsrEngine>& asr_ref, int64_t stream_id, const char* trace_name);
     void emit_event(const std::string& type, const std::string& payload);
@@ -337,9 +384,17 @@ private:
     bool synthesize_clause_into_stream(int64_t& stream_token, bool& pushed_any_in_stream, const std::string& text,
                                        const std::string& lang_code, const std::string& speaker_key, float speed,
                                        bool manual, int64_t expected_serial, int64_t item_id, int64_t enqueued_at_ms,
-                                       int inter_clause_pause_ms);
-    bool run_manual_tts(const std::string& text, const std::string& lang_code, const std::string& speaker_key,
-                        int64_t record_id, bool check_paused, bool emit_highlight);
+                                       int inter_clause_pause_ms, const ManualRequest& request = {});
+    struct ManualInput {
+        const std::string& text;
+        const std::string& lang;
+        bool preview;
+    };
+    const PlaybackOutcome* manual_rejection_locked(const ManualInput& input) const;
+    bool replace_playback(const ManualRequest& next, const PlaybackOutcome& cause,
+                          const ManualInput* validate = nullptr);
+    std::mutex playback_transition_mu_;
+    ManualRequest manual_request_;
     std::optional<Utterance> flush_held_sentence_locked();
     void reset_continuity_state_locked();
 

@@ -1,6 +1,7 @@
 import nativeAi from 'liboffline_ai_napi.so';
 
-export { NativeAudioRouteInfo, NativeCoreEngineStatus, NativeCoreModelConfig, NativeEnrollResult,
+export { NativeManualPlaybackRequest, NativeManualPlaybackResult, ManualPlaybackStatus, ManualPlaybackReason,
+  NativeAudioRouteInfo, NativeCoreEngineStatus, NativeCoreModelConfig, NativeEnrollResult,
   NativeReplayRunResult, NativeSentenceInput, NativeSessionConfig, NativeSpeakerInput,
   NativeSubtitleInput, NativeTtsModelConfig } from 'liboffline_ai_napi.so';
 export default nativeAi;

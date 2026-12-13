@@ -52,6 +52,13 @@ struct CoreSessionBox {
     napi_threadsafe_function event_tsfn = nullptr;
     bool released = false;
 
+    void enqueue(const offline_ai::SessionEvent& event) {
+        std::lock_guard<std::mutex> lk(tsfn_mu);
+        if (released || !event_tsfn) return;
+        auto* copy = new offline_ai::SessionEvent(event);
+        if (napi_call_threadsafe_function(event_tsfn, copy, napi_tsfn_nonblocking) != napi_ok) delete copy;
+    }
+
     void close() {
         napi_threadsafe_function to_rel = nullptr;
         {
@@ -203,15 +210,24 @@ napi_value submit_scheduled(
 ) {
     auto* job = new ScheduledJob<R>{nullptr, nullptr, aux_tsfn, std::move(run), std::move(to_js), {}};
     napi_value promise = nullptr, rname = nullptr;
-    napi_create_promise(e, &job->deferred, &promise);
-    napi_create_string_utf8(e, name, NAPI_AUTO_LENGTH, &rname);
-    napi_create_threadsafe_function(e, nullptr, nullptr, rname, 0, 1, nullptr, nullptr, nullptr, resolve_scheduled_cb<R>, &job->resolve_tsfn);
+    if (napi_create_promise(e, &job->deferred, &promise) != napi_ok ||
+        napi_create_string_utf8(e, name, NAPI_AUTO_LENGTH, &rname) != napi_ok ||
+        napi_create_threadsafe_function(e, nullptr, nullptr, rname, 0, 1, nullptr, nullptr, nullptr,
+                                        resolve_scheduled_cb<R>, &job->resolve_tsfn) != napi_ok) {
+        if (aux_tsfn) napi_release_threadsafe_function(aux_tsfn, napi_tsfn_release);
+        delete job;
+        napi_throw_error(e, nullptr, "Cannot schedule session request");
+        return nullptr;
+    }
     InferenceScheduler::instance().submit(lane, prio, name, [job](const InferenceScheduler::TaskContext& ctx) {
         job->result = job->run(ctx, job->aux_tsfn);
         if (job->aux_tsfn) { napi_release_threadsafe_function(job->aux_tsfn, napi_tsfn_release); job->aux_tsfn = nullptr; }
         napi_threadsafe_function r = job->resolve_tsfn;
         job->resolve_tsfn = nullptr;
-        if (r) { napi_call_threadsafe_function(r, job, napi_tsfn_blocking); napi_release_threadsafe_function(r, napi_tsfn_release); }
+        if (r) {
+            if (napi_call_threadsafe_function(r, job, napi_tsfn_blocking) != napi_ok) delete job;
+            napi_release_threadsafe_function(r, napi_tsfn_release);
+        }
         else delete job;
     }, replace_key);
     return promise;
@@ -262,12 +278,7 @@ napi_value CoreSessionCreate(napi_env e, napi_callback_info info) {
     if (argc >= 1) box->event_tsfn = make_tsfn(e, args[0], "CoreSessionEvent", call_js_session_event_cb);
     std::weak_ptr<CoreSessionBox> weak = box;
     auto enqueue = [weak](const offline_ai::SessionEvent& ev) {
-        auto locked = weak.lock();
-        if (!locked) return;
-        std::lock_guard<std::mutex> lk(locked->tsfn_mu);
-        if (locked->released || !locked->event_tsfn) return;
-        auto* cp = new offline_ai::SessionEvent(ev);
-        if (napi_call_threadsafe_function(locked->event_tsfn, cp, napi_tsfn_nonblocking) != napi_ok) delete cp;
+        if (auto locked = weak.lock()) locked->enqueue(ev);
     };
     box->session = std::make_shared<offline_ai::CoreSession>(
         std::make_shared<ohos_audio::OhosAudioInputAdapter>(),
@@ -453,30 +464,53 @@ napi_value CoreSessionWaitIdleAsync(napi_env e, napi_callback_info info) {
         [](napi_env env, const bool&) { return js_undef(env); });
 }
 
-napi_value CoreSessionReplayTextAsync(napi_env e, napi_callback_info info) {
-    napi_value a[4] = {nullptr}; size_t n = 0;
+napi_value manual_playback(napi_env e, napi_callback_info info, bool preview, bool detailed) {
+    napi_value a[4] = {}; size_t n = 0;
     const int64_t h = read_handle(e, info, 4, a, n);
-    const std::string text = n >= 2 ? read_str(e, a[1]) : "", lang = n >= 3 ? read_str(e, a[2]) : "zh";
-    int64_t rid = -1; if (n >= 4) napi_get_value_int64(e, a[3], &rid);
+    const std::string text = preview ? (n >= 4 ? read_str(e, a[3]) : "") : (n >= 2 ? read_str(e, a[1]) : "");
+    const std::string speaker = preview && n >= 2 ? read_str(e, a[1]) : "";
+    const std::string lang = n >= 3 ? read_str(e, a[2]) : (preview ? "" : "zh");
+    int64_t rid = -1;
+    if (!preview && n >= 4) napi_get_value_int64(e, a[3], &rid);
     auto box = g_sessions.get(h);
-    if (box && box->session) box->session->cancel_playback();
-    return submit_scheduled<bool>(e, InferenceScheduler::Lane::Tts, InferenceScheduler::Priority::High, "CoreReplayText", nullptr,
-        [box, text, lang, rid](const InferenceScheduler::TaskContext& ctx, napi_threadsafe_function) {
-            return !ctx.cancelled && box && box->session && box->session->replay_text(text, lang, rid);
-        }, js_bool, "manual_tts_" + std::to_string(h));
+    auto request = std::make_shared<offline_ai::ManualPlayback>();
+    if (box && box->session) box->session->register_manual(request);
+    else request->finish(offline_ai::playback::invalid);
+    auto promise = submit_scheduled<offline_ai::ManualRequest>(e, InferenceScheduler::Lane::Tts,
+        InferenceScheduler::Priority::High, preview ? "CorePreviewVoice" : "CoreReplayText", nullptr,
+        [=](const InferenceScheduler::TaskContext& ctx, napi_threadsafe_function) {
+            if (ctx.cancelled) request->finish(offline_ai::playback::scheduler);
+            else if (box && box->session) box->session->run_manual(request, text, lang, speaker, rid, preview);
+            request->finish(offline_ai::playback::unexpected);
+            return request;
+        }, [detailed, box](napi_env env, const offline_ai::ManualRequest& req) {
+            const auto* outcome = req->outcome.load();
+            if (!detailed) return js_bool(env, outcome == &offline_ai::playback::drained);
+            napi_value value = nullptr;
+            napi_create_object(env, &value);
+            set_str(env, value, "requestId", req->id);
+            set_str(env, value, "status", outcome->status);
+            set_str(env, value, "reason", outcome->reason);
+            const std::string status(outcome->status);
+            if (box && (status == "OUTPUT_INTERRUPTED" || status == "OUTPUT_UNAVAILABLE" ||
+                        status == "MODEL_UNAVAILABLE" || status == "SYNTHESIS_FAILED" || status == "INTERNAL_ERROR")) {
+                box->enqueue({"manualPlaybackError", "{\"requestId\":\"" + req->id +
+                    "\",\"status\":\"" + status + "\",\"reason\":\"" + outcome->reason + "\"}"});
+            }
+            return value;
+        }, "manual_tts_" + std::to_string(h));
+    if (!detailed || !promise) return promise;
+    napi_value wrapper = nullptr;
+    napi_create_object(e, &wrapper);
+    set_str(e, wrapper, "requestId", request->id);
+    napi_set_named_property(e, wrapper, "result", promise);
+    return wrapper;
 }
 
-napi_value CoreSessionPreviewVoiceAsync(napi_env e, napi_callback_info info) {
-    napi_value a[4] = {nullptr}; size_t n = 0;
-    const int64_t h = read_handle(e, info, 4, a, n);
-    const std::string spk = n >= 2 ? read_str(e, a[1]) : "", lang = n >= 3 ? read_str(e, a[2]) : "", txt = n >= 4 ? read_str(e, a[3]) : "";
-    auto box = g_sessions.get(h);
-    if (box && box->session) box->session->cancel_playback();
-    return submit_scheduled<bool>(e, InferenceScheduler::Lane::Tts, InferenceScheduler::Priority::High, "CorePreviewVoice", nullptr,
-        [box, spk, lang, txt](const InferenceScheduler::TaskContext& ctx, napi_threadsafe_function) {
-            return !ctx.cancelled && box && box->session && box->session->preview_voice(spk, lang, txt);
-        }, js_bool, "manual_tts_" + std::to_string(h));
-}
+napi_value CoreSessionReplayTextAsync(napi_env e, napi_callback_info info) { return manual_playback(e, info, false, false); }
+napi_value CoreSessionPreviewVoiceAsync(napi_env e, napi_callback_info info) { return manual_playback(e, info, true, false); }
+napi_value ReplayWithResult(napi_env e, napi_callback_info info) { return manual_playback(e, info, false, true); }
+napi_value PreviewWithResult(napi_env e, napi_callback_info info) { return manual_playback(e, info, true, true); }
 
 napi_value CoreSessionCancelPlayback(napi_env e, napi_callback_info info) {
     napi_value a[1] = {nullptr}; size_t n = 0;
@@ -662,6 +696,8 @@ napi_value InitModule(napi_env env, napi_value exports) {
         NAPI_FN("coreSessionStopAsync", CoreSessionStopAsync),
         NAPI_FN("coreSessionCancelPendingCapture", CoreSessionCancelPendingCapture),
         NAPI_FN("coreSessionWaitIdleAsync", CoreSessionWaitIdleAsync),
+        NAPI_FN("coreSessionReplayTextWithResult", ReplayWithResult),
+        NAPI_FN("coreSessionPreviewVoiceWithResult", PreviewWithResult),
         NAPI_FN("coreSessionReplayTextAsync", CoreSessionReplayTextAsync),
         NAPI_FN("coreSessionPreviewVoiceAsync", CoreSessionPreviewVoiceAsync),
         NAPI_FN("coreSessionCancelPlayback", CoreSessionCancelPlayback),
