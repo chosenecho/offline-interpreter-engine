@@ -26,11 +26,25 @@ inline SpeechTempo speech_tempo(float speed) {
     return {std::min(1.40f, 1.14f / articulation), selected / articulation};
 }
 
+// Stretching short Mandarin phrases in Matcha can repeat part of a syllable.
+// Keep longer passages on the original cadence.
+struct MatchaParams {
+    float noise;
+    float length;
+};
+
+inline MatchaParams matcha_params(const SpeechTempo& tempo, bool mandarin, size_t tokens) {
+    // Includes the terminal punctuation token. Respect slower user presets.
+    if (mandarin && tokens >= 2 && tokens <= 12 && tempo.length_scale <= 1.14f)
+        return {0.5f, 1.0f};
+    return {0.667f, tempo.length_scale};
+}
+
 // Matcha output is [1,80,T]. Compress time before vocoding so the pitch
 // axis is unchanged. Area averaging includes even one-frame consonants.
 inline void compress_mel_time(std::vector<float>& mel, int& frames, float rate) {
     if (rate <= 1.0f || frames < 2) return;
-    const int count = std::max(1, static_cast<int>(std::lround(frames / rate)));
+    const int count = std::max(2, static_cast<int>(std::lround(frames / rate)));
     if (count >= frames) return;
     const double step = static_cast<double>(frames) / count;
     for (int band = 0; band < 80; ++band) {

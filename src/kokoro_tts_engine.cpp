@@ -542,7 +542,14 @@ void KokoroTtsEngine::append_english_word_tokens(std::string_view raw_word, std:
 
 std::vector<std::vector<int64_t>> KokoroTtsEngine::text_to_token_chunks(
     const std::string& text, const std::string& lang_code, size_t max_inner_tokens) const {
-    const std::string pre = preprocess_text(text, lang_code);
+    std::string pre = preprocess_text(text, lang_code);
+    // Matcha can double the onset at cun2 + ming4 in this compound.
+    // Mark a prosodic boundary only in G2P, never in displayed translations.
+    constexpr std::string_view compound = "缓存命中率";
+    for (size_t pos = 0; (pos = pre.find(compound, pos)) != std::string::npos; ) {
+        pre.insert(pos + std::string_view("缓存").size(), "，");
+        pos += compound.size() + std::string_view("，").size();
+    }
     if (pre.empty()) return {};
 
     std::vector<size_t> offs; std::vector<uint32_t> cps;
@@ -681,7 +688,8 @@ KokoroTtsResult KokoroTtsEngine::synthesize_stream(
         std::vector<float> mel, mag, cx, cy, pcm;
         int n_frames = 0, n_bins = 0;
         std::string run_err;
-        if (!ort_.run_matcha_acoustic(inner.data(), inner.size(), 0.667f, tempo.length_scale, mel, n_frames, run_err)) {
+        const auto params = matcha_params(tempo, lang_code == "zh", inner.size());
+        if (!ort_.run_matcha_acoustic(inner.data(), inner.size(), params.noise, params.length, mel, n_frames, run_err)) {
             res.error = "Matcha acoustic inference failed: " + run_err; break;
         }
         compress_mel_time(mel, n_frames, tempo.compression);

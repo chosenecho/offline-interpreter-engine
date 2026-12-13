@@ -123,6 +123,9 @@ def score_single_file(metrics: dict[str, Any], ref: dict[str, Any] | None) -> di
                   "underrunMs", "rendererRecreateCount", "ttfaP50Ms")
     } if (tb and int(tb.get("clauseCount", 0)) > 0) else None
 
+    if tts_sum is not None and "translationChars" in tb:
+        tts_sum.update(translationChars=int(tb["translationChars"]), synthesizedChars=int(tb["synthesizedChars"]))
+
     res: dict[str, Any] = {
         "fileName": metrics.get("fileName", ""), "targetLang": metrics.get("targetLang", ""),
         "turnCount": int(metrics.get("turnCount", len(turns))), "cardCount": len(subs),
@@ -223,6 +226,11 @@ def check_gates(r: dict[str, Any], args: argparse.Namespace) -> list[str]:
         (args.gate_max_dangling_rate is not None and r["danglingTailRate"] > args.gate_max_dangling_rate, f"{fn}: danglingTailRate={r['danglingTailRate']*100:.1f}% > {(args.gate_max_dangling_rate or 0)*100:.1f}%"),
     ]
     tts = r.get("tts")
+    if getattr(args, "gate_require_speech", False):
+        if not tts or tts.get("audioTotalMs", 0) <= 0 or tts.get("translationChars", 0) <= 0:
+            checks.append((True, f"{fn}: missing speech output or coverage data"))
+        elif tts.get("synthesizedChars") != tts["translationChars"]:
+            checks.append((True, f"{fn}: speech input length differs from translation"))
     if isinstance(tts, dict):
         checks.append((args.gate_max_tts_gap_p90_ms is not None and tts["interClauseGapP90Ms"] > args.gate_max_tts_gap_p90_ms,
                        f"{fn}: ttsGapP90={tts['interClauseGapP90Ms']}ms > {args.gate_max_tts_gap_p90_ms}ms"))
@@ -232,6 +240,8 @@ def check_gates(r: dict[str, Any], args: argparse.Namespace) -> list[str]:
 
 
 def cmd_score(args: argparse.Namespace) -> None:
+    if getattr(args, "gate_require_speech", False):
+        args.gate = True
     m_dir = Path(args.metrics_dir) if args.metrics_dir else RESULTS_DIR
     f_dir = Path(args.fixtures_dir) if getattr(args, "fixtures_dir", None) else FIXTURES_DIR
     m_files = sorted(m_dir.glob("*.metrics.json"))
@@ -301,6 +311,8 @@ def add_score_flags(p: argparse.ArgumentParser) -> None:
         ("--gate-max-maxlen-cuts", {"type": int, "default": None}), ("--gate-max-same-spk-splits", {"type": int, "default": None}),
         ("--gate-max-dangling-rate", {"type": float, "default": None}), ("--gate-max-tts-gap-p90-ms", {"type": int, "default": None}),
         ("--gate-max-tts-underruns", {"type": int, "default": None}),
+        ("--gate-require-speech", {"action": "store_true",
+            "help": "Require audio and matching non-space text counts at translation and successful TTS synthesis."}),
         ("--gate-require-ref-boundaries", {"action": "store_true",
             "help": "With --gate, require identical normalized words and a turn break at every reference sentence end."}),
     ]:

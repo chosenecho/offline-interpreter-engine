@@ -1,4 +1,6 @@
 #include "test_vocab_files.h"
+#include "../harmony/sdk/src/main/cpp/arm_dispatch.h"
+#include "offline_ai/model_paths.h"
 #include <cassert>
 #include <cstdlib>
 #include <future>
@@ -647,6 +649,26 @@ void test_core_session_state_undo_and_json() {
 }
 
 void test_speech_tempo() {
+    for (float speed : {1.0f, 1.4f}) {
+        const auto tempo = speech_tempo(speed);
+        for (size_t n : {2u, 3u, 4u, 5u, 7u, 12u}) {
+            const auto params = matcha_params(tempo, true, n);
+            assert(params.length == 1.f && params.noise == 0.5f);
+            assert(matcha_params(tempo, false, n).length == tempo.length_scale);
+        }
+        for (size_t n : {0u, 1u, 13u, 44u})
+            assert(matcha_params(tempo, true, n).length == tempo.length_scale);
+    }
+    const auto slow = speech_tempo(0.9f);
+    assert(matcha_params(slow, true, 7).length == slow.length_scale);
+    for (int n : {1, 2}) {
+        std::vector<float> short_mel(80 * n, 0.0f);
+        short_mel.front() = 1; short_mel.back() = 2;
+        auto original = short_mel;
+        int frames = n;
+        compress_mel_time(short_mel, frames, speech_tempo(1.5f).compression);
+        assert(frames == n && short_mel == original);
+    }
     for (float rate : {1.2f, 1.4f}) {
         for (size_t backlog : {0u, 85u, 160u, 400u}) {
             assert(playback_rate(rate, backlog, true) == rate);
@@ -711,12 +733,14 @@ void test_kokoro_tts_preprocess_and_speakers() {
                  "s 50\nz 55\n\xC9\xAA 75\n\xC5\x8B 79\n"
                  "wo3 100\nxi1 101\nwang4 102\nguo2 103\nhui4 104\n"
                  "duo1 105\nde2 106\nfu2 107\nlan2 108\nke4 109\n"
+                 "huan3 120\ncun2 121\nming4 122\nzhong4 123\nlv4 124\n"
                  "shuo1 110\nhao3 111\nde5 112\n";
         }
         {
             std::ofstream f(tmp_zh);
             f << "我 wo3\n希 xi1\n望 wang4\n国 guo2\n会 hui4\n"
                  "多 duo1\n德 de2\n弗 fu2\n兰 lan2\n克 ke4\n"
+                 "缓 huan3\n存 cun2\n命中率 ming4 zhong4 lv4\n"
                  "说 shuo1\n好 hao3\n的 de5\n";
         }
         {
@@ -742,6 +766,15 @@ void test_kokoro_tts_preprocess_and_speakers() {
         const auto chunks2 = eng.text_to_token_chunks("我希望国会，多德弗兰克，", "zh", 44);
         assert(chunks2.size() == 1);
         assert(chunks2[0].back() == 5);
+
+        // Matcha pronunciation override preserves every syllable, including
+        // legitimate repetition. The normalized text itself does not change.
+        assert(KokoroTtsEngine::preprocess_text("缓存命中率。", "zh") == "缓存命中率。");
+        const auto term = eng.text_to_token_chunks("缓存命中率。缓存命中率。", "zh");
+        assert(term.size() == 1);
+        assert((term[0] == std::vector<int64_t>{120,121,4,122,123,124,5,120,121,4,122,123,124,5}));
+        assert((eng.text_to_token_chunks("好好命中率。", "zh")[0] ==
+                std::vector<int64_t>{111,111,122,123,124,5}));
 
         // 3. Multi-clause text exceeding max_inner_tokens splits cleanly on punctuation & anchors every chunk
         const auto chunks3 = eng.text_to_token_chunks(
@@ -1454,6 +1487,41 @@ struct CoreSessionPlaybackTest {
                error ? &playback::synthesis : &playback::silent));
     }
 
+    static void partial_timing() {
+        CoreSession session;
+        CoreSession::LiveUtteranceState live{};
+        assert(session.current_partial_hop_samples_locked(live) == 16000);
+        live.steps_completed = 1;
+        live.pushed_samples = 16320;
+        assert(session.current_partial_hop_samples_locked(live) == 16000);
+        live.pushed_samples = 32000;
+        assert(session.current_partial_hop_samples_locked(live) == 32000);
+        session.mt_in_flight_ = 1;
+        live.steps_completed = 0;
+        assert(session.current_partial_hop_samples_locked(live) == 32000);
+        session.mt_in_flight_ = 0;
+    }
+
+    static void delayed_speech() {
+        CoreSession session;
+        session.running_ = true;
+        session.config_.muted = false;
+        // An unavailable model marks each accepted item as deferred. No
+        // inference or wall-clock sleep is needed to exercise queue expiry.
+        auto enqueue = [&](int id, int64_t serial) {
+            auto deferred = std::make_shared<std::atomic<bool>>(false);
+            session.tts_queue_.push_back({session.run_epoch_, session.record_serial_, session.capture_serial_,
+                serial, id, 1, "测试", "zh", deferred});
+            return deferred;
+        };
+        auto stale = enqueue(1, session.playback_serial_ - 1);
+        auto old = enqueue(2, session.playback_serial_);
+        auto next = enqueue(3, session.playback_serial_);
+        session.drain_tts_queue();
+        assert(!stale->load() && old->load() && next->load());
+        session.running_ = false;
+    }
+
     static void invalid_calls() {
         auto sink = std::make_shared<ManualSink>();
         CoreSession session(nullptr, sink);
@@ -1488,6 +1556,8 @@ static void test_manual_results() {
         CoreSessionPlaybackTest::synthesis(*cause, false, false);
         CoreSessionPlaybackTest::synthesis(*cause, true, true);
     }
+    CoreSessionPlaybackTest::partial_timing();
+    CoreSessionPlaybackTest::delayed_speech();
     CoreSessionPlaybackTest::invalid_calls();
     auto sink = std::make_shared<ManualSink>();
     CoreSession session(nullptr, sink);
@@ -1559,6 +1629,12 @@ static void test_manual_results() {
 }
 
 int main() {
+    static_assert(offline_ai::supports_kleidi(0x101780, 0x6000));
+    for (int bit : {7, 8, 9, 10, 12, 20}) {
+        assert(!offline_ai::supports_kleidi(0x101780 ^ (1UL << bit), 0x6000));
+    }
+    assert(!offline_ai::supports_kleidi(0x101780, 0x2000));
+    assert(!offline_ai::supports_kleidi(0x101780, 0x4000));
     test_manual_results();
     test_self_multi_anchor_and_gray_zone();
     test_speaker_clusterer_fast_gating_and_ahc_merge();

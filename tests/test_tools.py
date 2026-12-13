@@ -18,6 +18,24 @@ from score_replay import add_score_flags, check_gates, cmd_score, score_single_f
 
 
 class ToolsTest(unittest.TestCase):
+    def test_qualification_requires_distinct_complete_runs_and_matching_backend(self):
+        from qualify_replay import qualify, SINGLE, DIALOG
+        with tempfile.TemporaryDirectory() as tmp, patch("qualify_replay.check_gates", return_value=[]) as gate:
+            runs = [Path(tmp) / str(i) / "q4_k_m" for i in range(3)]
+            for i, run in enumerate(runs):
+                run.mkdir(parents=True)
+                (run / "status.json").write_text(json.dumps(dict(asrBackend="(asr-cpu)", translatorBackend="(mt-cpu)")))
+                rows = [dict(fileName=name, wer=0, der=0, targetLang="zh", refSentenceP90LatencyMs=10,
+                             maxE2eLatencyMs=20) for name in (SINGLE, DIALOG)]
+                (run / "result.json").write_text(json.dumps(dict(savedAtMs=i, results=rows)))
+            self.assertEqual(qualify(runs, "cpu"), [])
+            self.assertTrue(gate.call_args.args[1].gate_require_ref_boundaries)
+            self.assertTrue(qualify(runs[:2], "cpu"))
+            self.assertTrue(qualify(runs + runs, "cpu"))
+            self.assertTrue(qualify(runs, "kleidiai"))
+            (runs[-1] / "result.json").write_text(json.dumps(dict(savedAtMs=2, results=rows[:1])))
+            self.assertTrue(qualify(runs, "cpu"))
+
     def test_hap_test_project_is_isolated(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -115,6 +133,27 @@ class ToolsTest(unittest.TestCase):
                     run_replay(args)
                 run.assert_not_called()
 
+    def test_headphone_sequence(self):
+        from benchmark_matrix import check_playback
+        rows = [f"{rate} {i} COMPLETED drained 100" for rate in (1, 1.4) for i in range(8)]
+        check_playback(rows)
+        for broken in (rows[:-1], rows[::-1], rows[:1] * 12,
+                       [rows[0].replace("COMPLETED drained", "CANCELLED replaced")] + rows[1:]):
+            with self.assertRaises(ValueError):
+                check_playback(broken)
+
+    def test_speech_coverage_gate(self):
+        parser = argparse.ArgumentParser()
+        add_score_flags(parser)
+        args = parser.parse_args(["--gate-require-speech"])
+        def errors(tts):
+            row = score_single_file({"fileName": "test.pcm", "turns": [], "tts": tts}, None)
+            return [msg for msg in check_gates(row, args) if "speech output" in msg or "speech input" in msg]
+        self.assertTrue(errors(None))
+        self.assertTrue(errors(dict(clauseCount=1, audioTotalMs=123)))
+        self.assertTrue(errors(dict(clauseCount=1, audioTotalMs=123, translationChars=10, synthesizedChars=8)))
+        self.assertFalse(errors(dict(clauseCount=1, audioTotalMs=123, translationChars=10, synthesizedChars=10)))
+
     def test_empty_speech_fails_gate(self):
         parser = argparse.ArgumentParser()
         add_score_flags(parser)
@@ -141,6 +180,24 @@ class ToolsTest(unittest.TestCase):
             self.assertIn(Path(entry["path"]).name, header)
             self.assertRegex(entry["sha256"], "^[0-9a-f]{64}$")
             self.assertTrue(entry["bytes"] > 0)
+
+    def test_decoder_preference(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            def entry(name):
+                return dict(component="asr_decoder", path=name, required=True, source="fixture",
+                            bytes=2, sha256=hashlib.sha256(name.encode()).hexdigest())
+            q4 = entry("q4")
+            q4["fallback"] = entry("q8")
+            (root / "q8").write_bytes(b"q8")
+            self.assertEqual(check(root, [q4]), [])
+            self.assertTrue(check(root, [q4], decoder="q4_k_m"))
+            (root / "q4").write_bytes(b"xx")
+            self.assertTrue(check(root, [q4]))
+            self.assertEqual(check(root, [q4], decoder="q8_0"), [])
+            (root / "q4").write_bytes(b"q4")
+            (root / "q8").unlink()
+            self.assertEqual(check(root, [q4]), [])
 
     def test_integrity(self):
         files = [dict(component="tts", path="tokens.txt", required=False, source="test",

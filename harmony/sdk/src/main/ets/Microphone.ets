@@ -1,3 +1,4 @@
+import { fileIo, hash } from '@kit.CoreFileKit';
 import nativeAi, { NativeCoreModelConfig, NativeSessionConfig, NativeTtsModelConfig } from 'liboffline_ai_napi.so';
 
 export class Microphone {
@@ -7,11 +8,24 @@ export class Microphone {
     this.handle = nativeAi.coreSessionCreate(onEvent);
   }
 
+  private async validDecoder(path: string, bytes: number, digest: string): Promise<boolean> {
+    try {
+      return (await fileIo.stat(path)).size === bytes && (await hash.hash(path, 'sha256')).toLowerCase() === digest;
+    } catch (_err) { return false; }
+  }
+
   async load(root: string, speak: boolean = true): Promise<boolean> {
+    const prefix = root + '/qwen3-asr-0.6b/qwen3-asr-0.6b-';
+    const q4 = prefix + 'q4_k_m.gguf';
+    const q8 = prefix + 'q8_0.gguf';
+    let decoder = '';
+    if (await this.validDecoder(q4, 396701184, 'c4917d4e1895577139f7414dfff8b85175d6e30927494115f1855d7d7f2c3000')) decoder = q4;
+    else if (await this.validDecoder(q8, 639443456, '1a702a136edc769f20f56376f4c1aac0597e56b8518d6644bd700bad27ea45e7')) decoder = q8;
+    else return false;
     const core: NativeCoreModelConfig = {
       vadOnnxPath: root + '/silero-vad-v5/silero_vad.onnx',
       asrEncoderOnnxPath: root + '/qwen3-asr-0.6b/qwen3_asr_encoder.int8.onnx',
-      asrLlmGgufPath: root + '/qwen3-asr-0.6b/qwen3-asr-0.6b-q8_0.gguf',
+      asrLlmGgufPath: decoder,
       translatorGgufPath: root + '/hy-mt3-1.8b/Hy-MT3-1.8B-Q4_K_M.gguf',
       camppOnnxPath: root + '/campp/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx',
       asrEncoderOmcPath: '', asrEncoderCacheDir: '', camppOmcPath: '', camppCacheDir: '',

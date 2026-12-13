@@ -11,3 +11,10 @@ target_link_libraries(offline_ai_napi PRIVATE
     ohaudio
     dl
 )
+
+if(OI_ARM_PLUGIN AND GGML_CPU_KLEIDIAI)
+    target_compile_definitions(offline_ai_napi PRIVATE OI_ARM_PLUGIN=1)
+    set_target_properties(offline_ai_napi PROPERTIES OUTPUT_NAME offline_ai_kleidi)
+elseif(OI_ARM_DISPATCH)
+    target_compile_definitions(offline_ai_napi PRIVATE OI_ARM_DISPATCH=1)
+endif()

@@ -7,7 +7,7 @@ import re
 import subprocess
 import uuid
 
-from check_models import MANIFEST, check
+from check_models import MANIFEST, select_files, check
 from score_soak import score_file
 from score_speaker import read, score_pairs
 
@@ -26,7 +26,7 @@ def digest(path):
 
 
 def inputs(models, fixtures):
-    files = read(MANIFEST)["files"]
+    files = select_files(models, read(MANIFEST)["files"])
     for item in files:
         if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*/[a-zA-Z0-9_][a-zA-Z0-9_.-]*", item["path"]):
             raise ValueError("Unexpected model path")

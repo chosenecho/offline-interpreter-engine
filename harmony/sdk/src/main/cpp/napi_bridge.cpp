@@ -1,4 +1,10 @@
 #include <napi/native_api.h>
+#if defined(OI_ARM_DISPATCH)
+#include <sys/auxv.h>
+#include <asm/hwcap.h>
+#include <dlfcn.h>
+#include "arm_dispatch.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -717,10 +723,33 @@ napi_value InitModule(napi_env env, napi_value exports) {
     return exports;
 }
 
-napi_module g_offline_ai_module = {1, 0, nullptr, InitModule, "offline_ai_napi", nullptr, {0}};
+#ifndef OI_ARM_PLUGIN
+napi_value SelectModule(napi_env env, napi_value exports) {
+#ifdef OI_ARM_DISPATCH
+    // Load only packaged code, after checking the entire compiler ISA requirement.
+    if (offline_ai::supports_kleidi(getauxval(AT_HWCAP), getauxval(AT_HWCAP2))) {
+        static void* plugin = dlopen("liboffline_ai_kleidi.so", RTLD_NOW | RTLD_LOCAL);
+        if (plugin) {
+            auto init = reinterpret_cast<decltype(&InitModule)>(dlsym(plugin, "OfflineAiInitV1"));
+            if (init) return init(env, exports);
+        }
+    }
+#endif
+    return InitModule(env, exports);
+}
 
+napi_module g_offline_ai_module = {1, 0, nullptr, SelectModule, "offline_ai_napi", nullptr, {0}};
+
+#endif
 }  // namespace
 
+#ifdef OI_ARM_PLUGIN
+extern "C" __attribute__((visibility("default"))) napi_value OfflineAiInitV1(napi_env env, napi_value exports) {
+    return InitModule(env, exports);
+}
+#else
 extern "C" __attribute__((constructor, visibility("default"))) void RegisterOfflineAiNapiModule(void) {
     napi_module_register(&g_offline_ai_module);
 }
+
+#endif
