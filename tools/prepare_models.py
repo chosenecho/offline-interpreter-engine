@@ -9,7 +9,7 @@ import tarfile
 import tempfile
 from urllib.parse import urlsplit
 
-from check_models import MANIFEST, verify
+from check_models import MANIFEST, quantize, select_files, verify
 
 
 def fetch(url, cache, spec, download):
@@ -52,7 +52,7 @@ def unpack(archive, entries, stage):
     raise ValueError(f"Missing members: {sorted(members)}")
 
 
-def prepare(manifest, root, exports, cache, tts=False, download=False):
+def prepare(manifest, root, exports, cache, tts=False, download=False, quantizer=None):
     if root.exists() or root.is_symlink():
         raise FileExistsError(f"Choose a new model directory: {root}")
     if cache.resolve().is_relative_to(root.resolve()):
@@ -62,7 +62,7 @@ def prepare(manifest, root, exports, cache, tts=False, download=False):
     with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
         stage = Path(tmp) / "models"
         stage.mkdir()
-        for item in manifest["files"]:
+        for item in select_files(exports, manifest["files"], exports=True):
             if not item["required"] and not tts:
                 continue
             target = stage / item["path"]
@@ -97,6 +97,11 @@ def prepare(manifest, root, exports, cache, tts=False, download=False):
                     verify(target, item)
             except (ValueError, OSError, tarfile.TarError, subprocess.CalledProcessError) as exc:
                 raise ValueError(f"Check {name} in {cache}: {exc}") from exc
+        if quantizer:
+            decoder = next(item for item in manifest["files"] if item["component"] == "asr_decoder")
+            if not (stage / decoder["path"]).exists():
+                quantize(stage, manifest["files"], quantizer.resolve(strict=True))
+                (stage / decoder["fallback"]["path"]).unlink()
         stage.rename(root)
 
 
@@ -107,10 +112,11 @@ if __name__ == "__main__":
     p.add_argument("--cache", type=Path, default=Path("out/downloads"), help="Raw files and tarballs")
     p.add_argument("--download", action="store_true", help="Use curl for missing sources over HTTPS")
     p.add_argument("--tts", action="store_true", help="Include Matcha, vocoder and lexicons")
+    p.add_argument("--quantize", type=Path, help="Convert verified Q8 export to Q4_K_M using llama-quantize")
     args = p.parse_args()
     try:
         prepare(json.loads(MANIFEST.read_text(encoding="utf-8")), args.root,
-                args.asr_dir, args.cache, args.tts, args.download)
+                args.asr_dir, args.cache, args.tts, args.download, args.quantize)
     except (ValueError, OSError) as exc:
         p.exit(1, f"{exc}\n")
     print(f"Verified model directory ready: {args.root}")

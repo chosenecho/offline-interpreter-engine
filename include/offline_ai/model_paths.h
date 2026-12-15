@@ -1,5 +1,6 @@
 #pragma once
 
+#include <fstream>
 #include "offline_ai/core_session.h"
 
 namespace offline_ai {
@@ -9,7 +10,10 @@ inline CoreModelConfig core_models_at(const std::string& root) {
     CoreModelConfig c;
     c.vad_onnx_path = root + "/silero-vad-v5/silero_vad.onnx";
     c.asr_encoder_onnx_path = root + "/qwen3-asr-0.6b/qwen3_asr_encoder.int8.onnx";
-    c.asr_llm_gguf_path = root + "/qwen3-asr-0.6b/qwen3-asr-0.6b-q8_0.gguf";
+    const auto q4_path = root + "/qwen3-asr-0.6b/qwen3-asr-0.6b-q4_k_m.gguf";
+    std::ifstream q4(q4_path, std::ios::binary | std::ios::ate);
+    c.asr_llm_gguf_path = q4 && q4.tellg() == 396701184 ? q4_path
+        : root + "/qwen3-asr-0.6b/qwen3-asr-0.6b-q8_0.gguf";
     c.campp_onnx_path = root + "/campp/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx";
     c.translator_gguf_path = root + "/hy-mt3-1.8b/Hy-MT3-1.8B-Q4_K_M.gguf";
     return c;

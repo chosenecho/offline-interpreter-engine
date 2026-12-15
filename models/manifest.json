@@ -37,12 +37,23 @@
     },
     {
       "component": "asr_decoder",
-      "path": "qwen3-asr-0.6b/qwen3-asr-0.6b-q8_0.gguf",
+      "path": "qwen3-asr-0.6b/qwen3-asr-0.6b-q4_k_m.gguf",
       "format": "gguf",
       "required": true,
-      "bytes": 639443456,
-      "sha256": "1a702a136edc769f20f56376f4c1aac0597e56b8518d6644bd700bad27ea45e7",
-      "source": "tools/export_qwen3_asr.py (Qwen/Qwen3-ASR-0.6B)"
+      "bytes": 396701184,
+      "sha256": "c4917d4e1895577139f7414dfff8b85175d6e30927494115f1855d7d7f2c3000",
+      "source": "tools/check_models.py --quantize from verified Q8_0",
+      "quantization": "q4_k_m",
+      "fallback": {
+        "component": "asr_decoder",
+        "path": "qwen3-asr-0.6b/qwen3-asr-0.6b-q8_0.gguf",
+        "format": "gguf",
+        "required": true,
+        "bytes": 639443456,
+        "sha256": "1a702a136edc769f20f56376f4c1aac0597e56b8518d6644bd700bad27ea45e7",
+        "source": "tools/export_qwen3_asr.py (Qwen/Qwen3-ASR-0.6B)",
+        "quantization": "q8_0"
+      }
     },
     {
       "component": "speaker",

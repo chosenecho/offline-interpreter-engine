@@ -8,7 +8,7 @@ import tempfile
 import uuid
 
 from build import check_elf
-from check_models import MANIFEST, check
+from check_models import MANIFEST, select_files, check
 from score_speaker import read, score_pairs
 from score_soak import score_file
 
@@ -56,7 +56,7 @@ def run_replay(args):
                 dialogue.name != ref["fileName"] or dialogue.stat().st_size % 2 or
                 abs(dialogue.stat().st_size - 32 * ref["durationMs"]) > 32):
             raise ValueError("Check enrollment length and dialogue labels")
-    for item in manifest["files"]:
+    for item in select_files(args.models, manifest["files"]):
         if item["required"] or tts:
             if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*", item["path"]):
                 raise ValueError("Unexpected manifest path")

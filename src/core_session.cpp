@@ -29,11 +29,17 @@ constexpr int64_t kAudioLevelEmitIntervalMs = 100;
 constexpr int64_t kPreviewUpsertThrottleMs = 120;
 constexpr size_t kSoftResetMinCarrySamples = 2400;      // 150ms
 constexpr size_t kMaxLivePartialPushedSamples = 656000; // 41.0s
-constexpr int64_t kTtsBackpressureDropMs = 25000;
 constexpr int64_t kUnclosedTailHoldMs = 1100;
 constexpr int64_t kUnclosedTailActiveHoldMs = 4500;
 constexpr float kSilenceDeltaPeakRms = 0.0028f;
 constexpr size_t kQuietTailSamples = kSampleRate / 5;
+
+size_t speech_chars(const std::string& text) {
+    size_t count = 0;
+    for (size_t i = 0; i < text.size();)
+        if (!utf8::is_ws_cp(utf8::next_cp(text, i))) ++count;
+    return count;
+}
 
 bool has_quiet_tail(const std::vector<float>& pcm) {
     return pcm.size() >= kQuietTailSamples &&
@@ -1050,8 +1056,15 @@ CoreSession::EnqueueFinalOutcome CoreSession::enqueue_final_item_locked(PendingF
 }
 
 size_t CoreSession::current_partial_hop_samples_locked(const LiveUtteranceState& live) const {
-    if (live.steps_completed == 0) return kFirstStreamHopSamples;
     const bool warm = is_thermal_warm_locked();
+    // Preview at one second, then return to the two-second encoder grid.
+    if (live.steps_completed == 0)
+        return !warm && !is_thermal_hot_locked() && !mt_in_flight_ && !tts_synth_in_flight_.load() ? kConfirmStreamHopSamples : kFirstStreamHopSamples;
+    // The first VAD frame can straddle the midpoint (e.g. 16320 samples).
+    // Keep the next preview at two seconds, then use normal block alignment.
+    if (live.steps_completed == 1 && live.pushed_samples >= kConfirmStreamHopSamples &&
+        live.pushed_samples < kConfirmStreamHopSamples + 640 && live.pending_carry_samples == 0)
+        return kConfirmStreamHopSamples;
     if (SentenceCommitter::has_internal_sentence_boundary(live.last_live_tail)) {
         // With a boundary pending, a long wait may force a costlier full
         // segment decode. Only use the short hop when there is spare capacity.
@@ -1085,6 +1098,12 @@ void CoreSession::maybe_kick_live_partial() {
             active_utt_->pushed_samples >= kMaxLivePartialPushedSamples) return;
         const size_t new_pending = active_utt_->pending_pcm.size() > active_utt_->pending_carry_samples
             ? (active_utt_->pending_pcm.size() - active_utt_->pending_carry_samples) : 0;
+        // Do not miss the first quiet gap while waiting for speech audio.
+        // A cheap recent partial is evidence the device can keep up; under
+        // thermal pressure or slow decoding keep the synthesis priority.
+        if (tts_needs_cpu && !is_thermal_warm_locked() && active_utt_->last_partial_cost_ms > 0 &&
+            active_utt_->last_partial_cost_ms <= 950 && mt_in_flight_ == 0)
+            tts_needs_cpu = false;
         const size_t hop = current_partial_hop_samples_locked(*active_utt_);
         if (new_pending < hop) {
             // Block alignment can postpone the next update by almost three seconds
@@ -2109,7 +2128,7 @@ void CoreSession::kick_tts_playback() {
 }
 
 void CoreSession::drain_tts_queue() {
-    int64_t active_item_id = -1, prev_pushed_item_id = -1, announced_item_id = -1, announced_serial = -1;
+    int64_t prev_pushed_item_id = -1, announced_item_id = -1, announced_serial = -1;
     int64_t stream_token = 0, stream_serial = -1;
     bool pushed_any = false;
     std::deque<std::pair<int64_t, int64_t>> card_markers;
@@ -2160,7 +2179,7 @@ void CoreSession::drain_tts_queue() {
                 tts_queue_.pop_front();
                 if ((cand.model_deferred && cand.model_deferred->load(std::memory_order_acquire)) ||
                     !can_speak_locked(cand.run_epoch, cand.record_serial, cand.capture_serial, cand.playback_serial)) continue;
-                if (!tts_queue_.empty() && cand.item_id != active_item_id && (now_epoch_ms() - cand.enqueued_at_ms > kTtsBackpressureDropMs)) continue;
+                // Catch up via playback_rate below. Queue age alone never invalidates speech.
                 item = std::move(cand);
                 const bool cjk = is_cjk_lang(item.lang_code);
                 const size_t short_lim = cjk ? 36 : 90, max_coal = cjk ? 84 : 210;
@@ -2204,7 +2223,6 @@ void CoreSession::drain_tts_queue() {
         }
         if (stream_token > 0 && stream_serial != item.playback_serial) reset_stream(true);
 
-        active_item_id = item.item_id;
         if (announced_item_id < 0) {
             announced_item_id = item.item_id; announced_serial = item.playback_serial;
             emit_event("playingSubtitle", std::to_string(item.item_id));
@@ -2362,6 +2380,7 @@ bool CoreSession::synthesize_clause_into_stream(
             const int64_t play_end = play_start + aud_ms;
             replay_tel_.tts_prev_clause_end_ms = play_end;
             const int64_t s_rel = std::max<int64_t>(0, play_start - replay_tel_.origin_wall_ms);
+            replay_tel_.synthesized_chars += speech_chars(clean);
             replay_tel_.tts_clauses.push_back({item_id, kres.synth_ms, aud_ms,
                 std::max<int64_t>(0, enqueued_at_ms - replay_tel_.origin_wall_ms), s_rel,
                 std::max(s_rel, play_end - replay_tel_.origin_wall_ms), gap_ms, kres.num_tokens, rtf});
@@ -2771,7 +2790,10 @@ std::string CoreSession::build_replay_metrics_json(
     }
     sub_ss << "]";
 
-    if (tel.tts_enabled && !tel.tts_clauses.empty()) {
+    if (tel.tts_enabled) {
+        size_t expected_chars = 0;
+        for (const auto& tr : tel.translations)
+            expected_chars += speech_chars(tr.translated_text);
         int64_t aud = 0, dead = 0;
         std::vector<int64_t> gaps, ttfas;
         std::vector<double> rtfs;
@@ -2784,7 +2806,8 @@ std::string CoreSession::build_replay_metrics_json(
         }
         std::sort(gaps.begin(), gaps.end()); std::sort(ttfas.begin(), ttfas.end()); std::sort(rtfs.begin(), rtfs.end());
         const double dead_ratio = (aud + dead) > 0 ? static_cast<double>(dead) / (aud + dead) : 0.0;
-        tts_ss << "{\"clauseCount\":" << tel.tts_clauses.size() << ",\"audioTotalMs\":" << aud << ",\"deadSilenceMs\":" << dead
+        tts_ss << "{\"translationChars\":" << expected_chars << ",\"synthesizedChars\":" << tel.synthesized_chars
+               << ",\"clauseCount\":" << tel.tts_clauses.size() << ",\"audioTotalMs\":" << aud << ",\"deadSilenceMs\":" << dead
                << ",\"deadSilenceRatio\":" << json_f64(dead_ratio) << ",\"interClauseGapP50Ms\":" << percentile_val(gaps, 0.5)
                << ",\"interClauseGapP90Ms\":" << percentile_val(gaps, 0.9) << ",\"interClauseGapMaxMs\":" << (gaps.empty() ? 0 : gaps.back())
                << ",\"liveRtfP50\":" << json_f64(percentile_val(rtfs, 0.5)) << ",\"liveRtfP90\":" << json_f64(percentile_val(rtfs, 0.9))

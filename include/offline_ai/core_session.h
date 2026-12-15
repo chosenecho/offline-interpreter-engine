@@ -308,6 +308,7 @@ private:
         };
         std::vector<CommitRec> commits;
         std::vector<TransRec> translations;
+        size_t synthesized_chars = 0;
         std::vector<TtsRec> tts_clauses;
     };
 

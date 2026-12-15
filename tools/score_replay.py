@@ -4,6 +4,10 @@ from __future__ import annotations
 import argparse, itertools, json, math, re, sys, time
 from pathlib import Path
 from typing import Any
+from uuid import UUID
+
+SNAPSHOT_VERSION = 2
+GATE_VERSION = 1
 
 FIXTURES_DIR = Path("replay_fixtures")
 RESULTS_DIR = Path("replay_results")
@@ -123,6 +127,9 @@ def score_single_file(metrics: dict[str, Any], ref: dict[str, Any] | None) -> di
                   "underrunMs", "rendererRecreateCount", "ttfaP50Ms")
     } if (tb and int(tb.get("clauseCount", 0)) > 0) else None
 
+    if tts_sum is not None and "translationChars" in tb:
+        tts_sum.update(translationChars=int(tb["translationChars"]), synthesizedChars=int(tb["synthesizedChars"]))
+
     res: dict[str, Any] = {
         "fileName": metrics.get("fileName", ""), "targetLang": metrics.get("targetLang", ""),
         "turnCount": int(metrics.get("turnCount", len(turns))), "cardCount": len(subs),
@@ -223,6 +230,11 @@ def check_gates(r: dict[str, Any], args: argparse.Namespace) -> list[str]:
         (args.gate_max_dangling_rate is not None and r["danglingTailRate"] > args.gate_max_dangling_rate, f"{fn}: danglingTailRate={r['danglingTailRate']*100:.1f}% > {(args.gate_max_dangling_rate or 0)*100:.1f}%"),
     ]
     tts = r.get("tts")
+    if getattr(args, "gate_require_speech", False):
+        if not tts or tts.get("audioTotalMs", 0) <= 0 or tts.get("translationChars", 0) <= 0:
+            checks.append((True, f"{fn}: missing speech output or coverage data"))
+        elif tts.get("synthesizedChars") != tts["translationChars"]:
+            checks.append((True, f"{fn}: speech input length differs from translation"))
     if isinstance(tts, dict):
         checks.append((args.gate_max_tts_gap_p90_ms is not None and tts["interClauseGapP90Ms"] > args.gate_max_tts_gap_p90_ms,
                        f"{fn}: ttsGapP90={tts['interClauseGapP90Ms']}ms > {args.gate_max_tts_gap_p90_ms}ms"))
@@ -231,7 +243,23 @@ def check_gates(r: dict[str, Any], args: argparse.Namespace) -> list[str]:
     return [msg for failed, msg in checks if failed]
 
 
+def replay_id(value):
+    try:
+        uid = UUID(value) if isinstance(value, str) else None
+    except ValueError:
+        uid = None
+    if uid is None or uid.version != 4:
+        raise ValueError("Missing or invalid device runId")
+    return str(uid)
+
+
+def gate_options(args):
+    return {key: value for key, value in vars(args).items() if key.startswith("gate_")}
+
+
 def cmd_score(args: argparse.Namespace) -> None:
+    if getattr(args, "gate_require_speech", False):
+        args.gate = True
     m_dir = Path(args.metrics_dir) if args.metrics_dir else RESULTS_DIR
     f_dir = Path(args.fixtures_dir) if getattr(args, "fixtures_dir", None) else FIXTURES_DIR
     m_files = sorted(m_dir.glob("*.metrics.json"))
@@ -241,9 +269,24 @@ def cmd_score(args: argparse.Namespace) -> None:
     if args.baseline:
         baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
         base_map = {row["fileName"]: row for row in baseline["results"]}
-    rows = [score_single_file(json.loads(mf.read_text(encoding="utf-8")),
-                              json.loads((f_dir / f"{mf.name[:-len('.metrics.json')]}.ref.json").read_text(encoding="utf-8"))
-                              if (f_dir / f"{mf.name[:-len('.metrics.json')]}.ref.json").exists() else None) for mf in m_files]
+    rows = []
+    identities = set()
+    for mf in m_files:
+        metrics = json.loads(mf.read_text(encoding="utf-8"))
+        uid = metrics.get("runId")
+        speech = metrics.get("speechRequired")
+        if uid is not None or speech is not None:
+            uid = replay_id(uid)
+            if type(speech) is not bool:
+                raise ValueError(f"{mf}: missing speech mode")
+            if speech and args.gate:
+                args.gate_require_speech = True
+        identities.add((uid, speech))
+        ref = f_dir / (mf.name.removesuffix(".metrics.json") + ".ref.json")
+        rows.append(score_single_file(metrics, json.loads(ref.read_text(encoding="utf-8")) if ref.exists() else None))
+    if len(identities) != 1:
+        raise ValueError("Mixed device runIds or speech modes")
+    run_id, _ = identities.pop()
 
     if args.baseline:
         missing = {row["fileName"] for row in rows} - base_map.keys()
@@ -281,7 +324,13 @@ def cmd_score(args: argparse.Namespace) -> None:
     if args.save_baseline:
         out_p = Path(args.save_baseline)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps({"savedAtMs": int(time.time() * 1000), "results": rows}, indent=2, ensure_ascii=False), encoding="utf-8")
+        snapshot = {
+            "schemaVersion": SNAPSHOT_VERSION, "runId": run_id,
+            "savedAtMs": int(time.time() * 1000), "results": rows,
+            "gate": {"version": GATE_VERSION, "enabled": args.gate, "options": gate_options(args),
+                     "passed": args.gate and not gate_failures, "failures": gate_failures},
+        }
+        out_p.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"\n[score] Saved baseline snapshot -> {out_p}")
     if gate_failures:
         print("\n[GATE FAILED]\n" + "\n".join(f"  - {f}" for f in gate_failures))
@@ -301,6 +350,8 @@ def add_score_flags(p: argparse.ArgumentParser) -> None:
         ("--gate-max-maxlen-cuts", {"type": int, "default": None}), ("--gate-max-same-spk-splits", {"type": int, "default": None}),
         ("--gate-max-dangling-rate", {"type": float, "default": None}), ("--gate-max-tts-gap-p90-ms", {"type": int, "default": None}),
         ("--gate-max-tts-underruns", {"type": int, "default": None}),
+        ("--gate-require-speech", {"action": "store_true",
+            "help": "Require audio and matching non-space text counts at translation and successful TTS synthesis."}),
         ("--gate-require-ref-boundaries", {"action": "store_true",
             "help": "With --gate, require identical normalized words and a turn break at every reference sentence end."}),
     ]:

@@ -4,12 +4,15 @@ param(
     [ValidateSet('arm64-v8a','x86_64')][string[]]$Targets = @('arm64-v8a','x86_64'),
     [switch]$EnableVulkan,
     [switch]$KleidiAI,
+    [switch]$AdaptiveArm,
+    [string]$KleidiSource = $env:OI_KLEIDI_SOURCE,
     [ValidateRange(1,64)][int]$Jobs = 6,
     [string]$Python = 'python',
     [string]$DevEcoRoot = 'C:\Program Files\Huawei\DevEco Studio',
     [string]$CacheRoot = (Join-Path $env:USERPROFILE '.cache/offline-interpreter-native')
 )
 $ErrorActionPreference = 'Stop'
+if ($AdaptiveArm -and $KleidiAI) { throw 'Use AdaptiveArm or KleidiAI, not both.' }
 if ($EnableVulkan) { throw 'This build uses the CPU llama backend. Vulkan is not implemented.' }
 if (-not $Targets -or ($Targets | Select-Object -Unique).Count -ne $Targets.Count) {
     throw 'Specify at least one ABI, with no duplicates.'
@@ -70,26 +73,35 @@ try {
         $outputs += @{ Path=$cppShared; Dest=(Join-Path $PSScriptRoot "sdk/libs/$abi/libc++_shared.so") }
     }
     foreach ($abi in $Targets) {
-        $argsAbi = if ($abi -eq 'arm64-v8a' -and $KleidiAI) {
-            @('-DGGML_CPU_KLEIDIAI=ON', '-DCMAKE_C_FLAGS=-O3 -march=armv8.2-a+dotprod+fp16+i8mm+bf16 -D_GNU_SOURCE',
-              '-DCMAKE_CXX_FLAGS=-O3 -march=armv8.2-a+dotprod+fp16+i8mm+bf16 -D_GNU_SOURCE')
-        } elseif ($abi -eq 'arm64-v8a') {
-            @('-DGGML_CPU_KLEIDIAI=OFF','-DCMAKE_C_FLAGS=-O3 -D_GNU_SOURCE','-DCMAKE_CXX_FLAGS=-O3 -D_GNU_SOURCE')
-        } else {
-            @('-DGGML_CPU_KLEIDIAI=OFF','-DGGML_AVX=ON','-DGGML_AVX2=ON','-DGGML_FMA=ON','-DGGML_F16C=ON',
-              '-DCMAKE_C_FLAGS=-mavx2 -mfma -mf16c -D_GNU_SOURCE','-DCMAKE_CXX_FLAGS=-mavx2 -mfma -mf16c -D_GNU_SOURCE')
+        $variants = @('base')
+        if ($AdaptiveArm -and $abi -eq 'arm64-v8a') { $variants += 'kleidi' }
+        foreach ($variant in $variants) {
+            $plugin = $variant -eq 'kleidi'
+            $argsAbi = if ($abi -eq 'arm64-v8a' -and ($KleidiAI -or $plugin)) {
+                @('-DGGML_CPU_KLEIDIAI=ON', '-DCMAKE_C_FLAGS=-O3 -march=armv8.2-a+dotprod+fp16+i8mm+bf16 -D_GNU_SOURCE',
+                  '-DCMAKE_CXX_FLAGS=-O3 -march=armv8.2-a+dotprod+fp16+i8mm+bf16 -D_GNU_SOURCE')
+            } elseif ($abi -eq 'arm64-v8a') {
+                @('-DGGML_CPU_KLEIDIAI=OFF','-DCMAKE_C_FLAGS=-O3 -D_GNU_SOURCE','-DCMAKE_CXX_FLAGS=-O3 -D_GNU_SOURCE')
+            } else {
+                @('-DGGML_CPU_KLEIDIAI=OFF','-DGGML_AVX=ON','-DGGML_AVX2=ON','-DGGML_FMA=ON','-DGGML_F16C=ON',
+                  '-DCMAKE_C_FLAGS=-mavx2 -mfma -mf16c -D_GNU_SOURCE','-DCMAKE_CXX_FLAGS=-mavx2 -mfma -mf16c -D_GNU_SOURCE')
+            }
+            if ($plugin) { $argsAbi += '-DOI_ARM_PLUGIN=ON' }
+            elseif ($AdaptiveArm -and $abi -eq 'arm64-v8a') { $argsAbi += '-DOI_ARM_DISPATCH=ON' }
+            if (($plugin -or $KleidiAI) -and $KleidiSource) { $argsAbi += "-DFETCHCONTENT_SOURCE_DIR_KLEIDIAI=$KleidiSource" }
+            $dir = Join-Path $work "out-$abi-$variant"
+            Invoke-Checked $cmake (@('-G','Ninja',"-DCMAKE_MAKE_PROGRAM=$ninja",'-S',$src,'-B',$dir,
+                "-DCMAKE_TOOLCHAIN_FILE=$toolchain","-DOHOS_ARCH=$abi",'-DOHOS_STL=c++_static',
+                '-DCMAKE_BUILD_TYPE=Release','-DOFFLINE_AI_BUILD_HARMONY=ON','-DENABLE_LLAMA_CPP=ON',"-DLLAMA_CPP_DIR=$llama") + $argsAbi)
+            Invoke-Checked $cmake @('--build',$dir,'--parallel',[string]$Jobs,'--target','offline_ai_napi')
+            $lib = if ($plugin) { 'liboffline_ai_kleidi.so' } else { 'liboffline_ai_napi.so' }
+            $p = Join-Path $dir $lib
+            if (-not (Test-Path -LiteralPath $p -PathType Leaf) -or (Get-Item $p).Length -le 0) {
+                throw "Missing or empty $abi output: $p"
+            }
+            Invoke-Checked $strip @('--strip-unneeded',$p)
+            $outputs += @{ Path=$p; Dest=(Join-Path $PSScriptRoot "sdk/libs/$abi/$lib") }
         }
-        $dir = Join-Path $work "out-$abi"
-        Invoke-Checked $cmake (@('-G','Ninja',"-DCMAKE_MAKE_PROGRAM=$ninja",'-S',$src,'-B',$dir,
-            "-DCMAKE_TOOLCHAIN_FILE=$toolchain","-DOHOS_ARCH=$abi",'-DOHOS_STL=c++_static',
-            '-DCMAKE_BUILD_TYPE=Release','-DOFFLINE_AI_BUILD_HARMONY=ON','-DENABLE_LLAMA_CPP=ON',"-DLLAMA_CPP_DIR=$llama") + $argsAbi)
-        Invoke-Checked $cmake @('--build',$dir,'--parallel',[string]$Jobs,'--target','offline_ai_napi')
-        $p = Join-Path $dir 'liboffline_ai_napi.so'
-        if (-not (Test-Path -LiteralPath $p -PathType Leaf) -or (Get-Item $p).Length -le 0) {
-            throw "Missing or empty $abi output: $p"
-        }
-        Invoke-Checked $strip @('--strip-unneeded',$p)
-        $outputs += @{ Path=$p; Dest=(Join-Path $PSScriptRoot "sdk/libs/$abi/liboffline_ai_napi.so") }
     }
     foreach ($f in $outputs) {
         New-Item -ItemType Directory -Force (Split-Path $f.Dest) | Out-Null

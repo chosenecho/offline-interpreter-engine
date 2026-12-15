@@ -2,6 +2,7 @@
 param(
     [ValidateSet('arm64-v8a','x86_64')][string[]]$Targets = @('arm64-v8a','x86_64'),
     [string]$DevEcoRoot = 'C:\Program Files\Huawei\DevEco Studio',
+    [switch]$AdaptiveArm,
     [string]$Python = 'python',
     [string]$Destination = (Join-Path $PSScriptRoot 'build/offline-interpreter.har')
 )
@@ -20,6 +21,11 @@ foreach ($item in @('src','hvigorfile.ts','Index.ets','build-profile.json5','oh-
 foreach ($abi in $Targets) {
     $libs = "$stage/sdk/libs/$abi"
     New-Item -ItemType Directory -Force $libs | Out-Null
+    $plugin = "$libs/liboffline_ai_kleidi.so"
+    if (Test-Path -LiteralPath $plugin) { Remove-Item -LiteralPath $plugin -Force }
+    if ($AdaptiveArm -and $abi -eq 'arm64-v8a') {
+        Copy-Item -LiteralPath "$PSScriptRoot/sdk/libs/$abi/liboffline_ai_kleidi.so" -Destination $plugin -Force
+    }
     foreach ($lib in @('liboffline_ai_napi.so','libonnxruntime.so','libc++_shared.so')) {
         Copy-Item -LiteralPath "$PSScriptRoot/sdk/libs/$abi/$lib" -Destination $libs -Force
     }
@@ -43,6 +49,12 @@ try {
         foreach ($lib in @('liboffline_ai_napi.so','libonnxruntime.so','libc++_shared.so')) {
             if (-not ($contents -like "*/libs/$abi/$lib")) { throw "Missing $abi/$lib in HAR" }
         }
+    }
+    if ($AdaptiveArm -and $Targets -contains 'arm64-v8a' -and !($contents -like '*/libs/arm64-v8a/liboffline_ai_kleidi.so')) {
+        throw 'Missing KleidiAI runtime in adaptive HAR'
+    }
+    if (!$AdaptiveArm -and ($contents -like '*/libs/arm64-v8a/liboffline_ai_kleidi.so')) {
+        throw 'Unexpected KleidiAI runtime in portable HAR'
     }
     New-Item -ItemType Directory -Force (Split-Path $Destination -Parent) | Out-Null
     Copy-Item -LiteralPath $har.FullName -Destination $Destination -Force
