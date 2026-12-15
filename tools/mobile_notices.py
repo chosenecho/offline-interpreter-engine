@@ -8,7 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FILENAME = "offline_interpreter_notices.txt"
 COMMON = ("llama.cpp.txt", "jsonhpp.txt", "ggllm.txt", "yarn.txt", "onnxruntime.txt")
 EXTRAS = {
-    "android": ("ort-android-1.22.0.txt", "kotlin-2.2.10-LICENSE.txt",
+    "android": ("kleidiai-Apache-2.0.txt", "kleidiai-BSD-3-Clause.txt",
+                "ort-android-1.22.0.txt", "kotlin-2.2.10-LICENSE.txt",
                 "kotlin-2.2.10-NOTICE.txt", "annotations-13.0.txt"),
     "ohos": ("ort-ohos-1.16.3.txt", "kleidiai-Apache-2.0.txt", "kleidiai-BSD-3-Clause.txt"),
 }
@@ -17,7 +18,10 @@ TOOLCHAIN = {
     "ohos": ("NOTICE.txt",),
 }
 SCOPE = {
-    "android": "ONNX Runtime Android 1.22.0. The sample also uses Kotlin stdlib 2.2.10 "
+    "android": "Optional Arm KleidiAI 1.32.0 kai sources use Apache-2.0. Copyright 2024-2026 Arm Limited "
+               "and/or its affiliates, copyright 2026 Fujitsu Limited, copyright 2026 Meta Platforms, "
+               "Inc. and affiliates. The BSD template is included for reference. "
+               "ONNX Runtime Android 1.22.0. The sample also uses Kotlin stdlib 2.2.10 "
                "and JetBrains annotations 13.0. Hosts supply their own Kotlin runtime.",
     "ohos": "ONNX Runtime HarmonyOS 1.16.3. For builds with optional Arm KleidiAI 1.32.0 "
             "the kai sources use Apache-2.0. Copyright 2024-2026 Arm Limited and/or its "

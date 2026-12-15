@@ -1,5 +1,9 @@
 package org.offlineinterpreter
 
+internal object ArmProbe {
+    external fun supported(): Boolean
+}
+
 /** Serialize operations on a worker thread. Listeners run on native threads and must return promptly. */
 class Interpreter(private val listener: Listener) : AutoCloseable {
     interface Listener {
@@ -8,9 +12,12 @@ class Interpreter(private val listener: Listener) : AutoCloseable {
     }
 
     companion object {
+        /** The JNI library loaded for this process. Does not imply every op uses a fast kernel. */
+        val nativeVariant: String
+
         init {
             System.loadLibrary("onnxruntime")
-            System.loadLibrary("offline_interpreter_jni")
+            nativeVariant = selectNative(BuildConfig.ADAPTIVE_ARM, System::loadLibrary) { ArmProbe.supported() }
         }
     }
 
