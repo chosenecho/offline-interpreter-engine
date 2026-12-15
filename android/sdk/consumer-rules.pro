@@ -1,1 +1,2 @@
+-keep class org.offlineinterpreter.ArmProbe { *; }
 -keep class org.offlineinterpreter.Interpreter { *; }

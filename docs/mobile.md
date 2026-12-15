@@ -36,7 +36,23 @@ Invoke-WebRequest -Uri $url -OutFile out/ort.aar
 ./android/build_sdk.ps1 -NativeDir "out/android/$abi/Release" -Ndk $ndk -OrtAar out/ort.aar -Abi $abi
 ~~~
 
-如需单独测试 ARM64 KleidiAI，可在上述 Android 原生构建命令后追加 `--kleidi --kleidi-source <本地源码根目录>`。CMake 会核对 `kai/` 的源码摘要。优化产物放在 `out/android/arm64-v8a/Release-kleidi/`，与通用版隔离。此变体要求 ARMv8.2-A、DotProd、FP16、I8MM 和 BF16，无运行时回退。仅用于已确认支持这些指令的设备。通用 AAR 继续使用默认构建。
+默认构建继续生成通用 AAR。要生成自适应 ARM64 包，先执行上面的通用原生构建，再用同一个输出根目录运行以下命令。将环境变量 OI_KLEIDI_SOURCE 指向包含 kai/ 的本地源码目录，CMake 会核对源码摘要。
+
+~~~powershell
+python tools/build.py android --sdk $ndk --llama out/llama --out out --abi arm64-v8a --kleidi --kleidi-source $env:OI_KLEIDI_SOURCE
+./android/build_sdk.ps1 -NativeDir out/android/arm64-v8a/Release -Ndk $ndk -OrtAar out/ort.aar -Abi arm64-v8a -AdaptiveArm
+~~~
+
+使用同一提交、NDK 和配置构建两套库。脚本从 Release 读取通用 JNI 与检测库，从 Release-kleidi 读取优化 JNI。自适应包写入 `android/build/packages/arm64-v8a-adaptive/`。独立运行 Release-kleidi 中的命令行工具仍要求支持对应指令。
+
+SDK 首次初始化时根据系统报告的 ARM 指令能力选择 JNI。仅在检测通过时加载优化库，指令不足、检测库或优化库无法链接时加载通用库。通用库加载失败会向调用者报错。通过 `Interpreter.nativeVariant` 查看当前进程加载的是 `portable` 还是 `kleidi`。此值不代表每个算子均已加速。实际延迟和质量需在目标设备上测量。
+
+可在主机上用 Kotlin 编译器验证选择逻辑。
+
+~~~powershell
+kotlinc android/sdk/src/main/java/org/offlineinterpreter/NativeSelection.kt tests/NativeSelectionTest.kt -include-runtime -d out/selection.jar
+java -jar out/selection.jar
+~~~
 
 Gradle 校验原始运行库 AAR 和 Release 示例运行时两个 JAR 的 SHA-256。输出位于 `android/build/packages/<ABI>/`，包括仅含该 ABI 的 SDK、引用该 SDK 的本地调试 APK 和未签名 Release APK。预览包只收录未签名 APK。切换到模拟器时两次构建均使用 `x86_64`。如有缓存可加 `-Offline`。
 

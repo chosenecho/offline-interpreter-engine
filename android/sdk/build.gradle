@@ -1,10 +1,15 @@
 plugins { id 'com.android.library' }
 
+def adaptive = providers.gradleProperty("adaptiveArm").getOrElse("false").toBoolean()
+def extras = ["liboffline_arm_probe.so", "liboffline_interpreter_kleidi.so"]
+
 android {
+    buildFeatures { buildConfig = true }
     namespace 'org.offlineinterpreter'
     compileSdk 37
     defaultConfig {
         minSdk 31
+        buildConfigField "boolean", "ADAPTIVE_ARM", adaptive.toString()
         consumerProguardFiles 'consumer-rules.pro'
     }
     sourceSets.main.jniLibs.srcDirs = ["build/staged/jni"]
@@ -26,6 +31,7 @@ tasks.register('stageNative', Sync) {
     into layout.buildDirectory.dir('staged/jni')
     from(source) {
         include 'liboffline_interpreter_jni.so'
+        if (adaptive) include extras
         into abi
     }
     from({ zipTree(runtime.get()) }) {
@@ -34,6 +40,8 @@ tasks.register('stageNative', Sync) {
         includeEmptyDirs = false
     }
     doFirst {
+        if (adaptive && (abi != "arm64-v8a" || !extras.every { file(source.get() + "/" + it).isFile() }))
+            throw new GradleException("Adaptive ARM requires both arm64 probe and KleidiAI libraries")
         if (!file(source.get() + '/liboffline_interpreter_jni.so').isFile()) throw new GradleException('Missing JNI library')
         if (!file(source.get() + '/assets/offline_interpreter_notices.txt').isFile())
             throw new GradleException('Missing SDK notices. Run android/build_sdk.ps1 first.')
