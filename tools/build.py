@@ -27,7 +27,15 @@ def main():
     parser.add_argument("--config", choices=["Debug", "Release"], default="Release")
     parser.add_argument("--jobs", type=int, default=6)
     parser.add_argument("--abi", choices=["arm64-v8a", "x86_64"], default="arm64-v8a")
+    parser.add_argument("--kleidi", action="store_true",
+                        help="Build the arm64 KleidiAI CPU backend from the pinned local source")
+    parser.add_argument("--kleidi-source", type=Path,
+                        help="Clean local KleidiAI checkout used with --kleidi")
     args = parser.parse_args()
+    if (args.kleidi or args.kleidi_source) and (args.platform != "android" or args.abi != "arm64-v8a"):
+        parser.error("KleidiAI requires android --abi arm64-v8a")
+    if args.kleidi != bool(args.kleidi_source):
+        parser.error("use --kleidi and --kleidi-source together")
     sdk = args.sdk.resolve(strict=True)
     out = args.out.resolve() / args.platform / args.abi / args.config
     cmake = "cmake"
@@ -42,6 +50,16 @@ def main():
     else:
         options = [f"-DCMAKE_TOOLCHAIN_FILE={sdk / 'build/cmake/android.toolchain.cmake'}",
                    f"-DANDROID_ABI={args.abi}", "-DANDROID_PLATFORM=android-31", "-DANDROID_STL=c++_static"]
+        if args.kleidi:
+            # Never reuse architecture flags or binaries from a generic CMake build.
+            out = out.with_name(args.config + "-kleidi")
+            source = args.kleidi_source.resolve()
+            if not (source / "kai").is_dir():
+                parser.error("--kleidi-source must contain kai/")
+            options += ["-DGGML_CPU_KLEIDIAI=ON",
+                        f"-DFETCHCONTENT_SOURCE_DIR_KLEIDIAI={source}",
+                        "-DCMAKE_C_FLAGS=-O3 -march=armv8.2-a+dotprod+fp16+i8mm+bf16 -D_GNU_SOURCE",
+                        "-DCMAKE_CXX_FLAGS=-O3 -march=armv8.2-a+dotprod+fp16+i8mm+bf16 -D_GNU_SOURCE"]
     subprocess.run([cmake, "-G", "Ninja", "-S", ROOT, "-B", out, *options,
                     f"-DCMAKE_BUILD_TYPE={args.config}", f"-DLLAMA_CPP_DIR={args.llama.resolve()}",
                     "-DENABLE_LLAMA_CPP=ON", "-DOFFLINE_AI_BUILD_TESTS=ON", "-DOFFLINE_AI_BUILD_CLI=ON"],
