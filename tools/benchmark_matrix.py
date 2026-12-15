@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from check_models import MANIFEST, select_files, verify
+from score_replay import replay_id
 from harmony_replay import Device, FILES, SINGLE, DIALOG, digest
 
 BASE = FILES + "/q4accept"
@@ -55,24 +56,34 @@ def check_playback(rows):
 
 
 def collect(device, args):
-    device.shell(f"test -f {BASE}/done.txt && test ! -e {BASE}/failed.txt")
+    def completion():
+        raw = device.shell(f"test ! -e {BASE}/failed.txt && cat {BASE}/done.txt")
+        if raw == "ok":
+            raise ValueError("Legacy done.txt: rebuild MatrixReplay and rerun before collecting")
+        return json.loads(raw)
+
+    marker = completion()
+    uid = replay_id(marker["runId"])
+    manual, speech, variants = marker["manual"], marker["speech"], marker["variants"]
+    if type(manual) is not bool or type(speech) is not bool or variants not in ([DECODERS[0]], list(DECODERS)):
+        raise ValueError("Invalid replay completion marker")
     args.reports.mkdir(parents=True, exist_ok=False)
     failures = []
-    def enabled(name):
-        return device.shell(f"if test -f {BASE}/{name}.flag; then echo yes; else echo no; fi") == "yes"
-    manual = enabled("manual")
-    speech = enabled("speech")
-    for variant in DECODERS[:1] if enabled("q4only") else DECODERS:
+    for variant in variants:
         out = args.reports / variant
         out.mkdir()
         device.fetch(f"{BASE}/{variant}.status.json", out / "status.json")
         state = json.loads((out / "status.json").read_text(encoding="utf-8"))
+        if replay_id(state.get("runId")) != uid:
+            raise ValueError("Status does not match completed runId")
         for key in ("asrBackend", "translatorBackend"):
             if not state[key].endswith("-" + args.backend + ")"):
                 raise ValueError(f"Unexpected {key}: {state[key]}")
         if manual:
             device.fetch(f"{BASE}/{variant}.playback.json", out / "playback.json")
             check_playback(json.loads((out / "playback.json").read_text(encoding="utf-8")))
+            if completion() != marker:
+                raise ValueError("Playback changed during collection")
             continue
         for name in (SINGLE, DIALOG):
             metrics = Path(name).stem + ".metrics.json"
@@ -80,6 +91,10 @@ def collect(device, args):
             report = json.loads((out / metrics).read_text(encoding="utf-8"))
             if report.get("fileName") != name or not report.get("turns"):
                 raise ValueError(name)
+            if replay_id(report.get("runId")) != uid or report.get("speechRequired") is not speech:
+                raise ValueError(f"{name}: metrics do not match completed runId or speech mode")
+        if completion() != marker:
+            raise ValueError("Replay changed during collection")
         cmd = [sys.executable, str(Path(__file__).with_name("score_replay.py")),
                "--fixtures-dir", args.fixtures, "--metrics-dir", out, "--gate", "--gate-require-ref-boundaries",
                "--save-baseline", out / "result.json"]

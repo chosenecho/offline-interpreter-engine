@@ -4,6 +4,10 @@ from __future__ import annotations
 import argparse, itertools, json, math, re, sys, time
 from pathlib import Path
 from typing import Any
+from uuid import UUID
+
+SNAPSHOT_VERSION = 2
+GATE_VERSION = 1
 
 FIXTURES_DIR = Path("replay_fixtures")
 RESULTS_DIR = Path("replay_results")
@@ -239,6 +243,20 @@ def check_gates(r: dict[str, Any], args: argparse.Namespace) -> list[str]:
     return [msg for failed, msg in checks if failed]
 
 
+def replay_id(value):
+    try:
+        uid = UUID(value) if isinstance(value, str) else None
+    except ValueError:
+        uid = None
+    if uid is None or uid.version != 4:
+        raise ValueError("Missing or invalid device runId")
+    return str(uid)
+
+
+def gate_options(args):
+    return {key: value for key, value in vars(args).items() if key.startswith("gate_")}
+
+
 def cmd_score(args: argparse.Namespace) -> None:
     if getattr(args, "gate_require_speech", False):
         args.gate = True
@@ -251,9 +269,24 @@ def cmd_score(args: argparse.Namespace) -> None:
     if args.baseline:
         baseline = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
         base_map = {row["fileName"]: row for row in baseline["results"]}
-    rows = [score_single_file(json.loads(mf.read_text(encoding="utf-8")),
-                              json.loads((f_dir / f"{mf.name[:-len('.metrics.json')]}.ref.json").read_text(encoding="utf-8"))
-                              if (f_dir / f"{mf.name[:-len('.metrics.json')]}.ref.json").exists() else None) for mf in m_files]
+    rows = []
+    identities = set()
+    for mf in m_files:
+        metrics = json.loads(mf.read_text(encoding="utf-8"))
+        uid = metrics.get("runId")
+        speech = metrics.get("speechRequired")
+        if uid is not None or speech is not None:
+            uid = replay_id(uid)
+            if type(speech) is not bool:
+                raise ValueError(f"{mf}: missing speech mode")
+            if speech and args.gate:
+                args.gate_require_speech = True
+        identities.add((uid, speech))
+        ref = f_dir / (mf.name.removesuffix(".metrics.json") + ".ref.json")
+        rows.append(score_single_file(metrics, json.loads(ref.read_text(encoding="utf-8")) if ref.exists() else None))
+    if len(identities) != 1:
+        raise ValueError("Mixed device runIds or speech modes")
+    run_id, _ = identities.pop()
 
     if args.baseline:
         missing = {row["fileName"] for row in rows} - base_map.keys()
@@ -291,7 +324,13 @@ def cmd_score(args: argparse.Namespace) -> None:
     if args.save_baseline:
         out_p = Path(args.save_baseline)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(json.dumps({"savedAtMs": int(time.time() * 1000), "results": rows}, indent=2, ensure_ascii=False), encoding="utf-8")
+        snapshot = {
+            "schemaVersion": SNAPSHOT_VERSION, "runId": run_id,
+            "savedAtMs": int(time.time() * 1000), "results": rows,
+            "gate": {"version": GATE_VERSION, "enabled": args.gate, "options": gate_options(args),
+                     "passed": args.gate and not gate_failures, "failures": gate_failures},
+        }
+        out_p.write_text(json.dumps(snapshot, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"\n[score] Saved baseline snapshot -> {out_p}")
     if gate_failures:
         print("\n[GATE FAILED]\n" + "\n".join(f"  - {f}" for f in gate_failures))

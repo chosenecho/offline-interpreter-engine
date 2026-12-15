@@ -1,6 +1,7 @@
 // Staged in the SDK sample by the benchmark runner. No microphone. Speech output requires an explicit test marker.
 import { common } from '@kit.AbilityKit';
 import { fileIo } from '@kit.CoreFileKit';
+import { util } from '@kit.ArkTS';
 import engine, { NativeCoreModelConfig, NativeTtsModelConfig, NativeSessionConfig } from 'offline-interpreter-engine';
 
 @Entry
@@ -25,6 +26,10 @@ struct Index {
 
   private async run(): Promise<void> {
     const root = this.root + '/';
+    for (const marker of ['done.txt', 'failed.txt']) {
+      if (fileIo.accessSync(root + marker)) fileIo.unlinkSync(root + marker);
+    }
+    const runId = util.generateRandomUUID();
     const manual = fileIo.accessSync(root + 'manual.flag');
     const speech = manual || fileIo.accessSync(root + 'speech.flag');
     const variants: string[] = fileIo.accessSync(root + 'q4only.flag') ? ['q4_k_m'] : ['q4_k_m', 'q8_0'];
@@ -43,7 +48,9 @@ struct Index {
           asrDecodeThreads: 2, asrPrefillThreads: threads, translatorDecodeThreads: 2, translatorPrefillThreads: threads, translatorCtxLen: 512
         };
         const state = await engine.coreSessionInitCoreAsync(handle, config);
-        this.save(variant + '.status.json', JSON.stringify(state));
+        const status = JSON.parse(JSON.stringify(state)) as Record<string, Object>;
+        status['runId'] = runId;
+        this.save(variant + '.status.json', JSON.stringify(status));
         if (!state.asrReady || !state.translatorReady || !state.speakerReady || !state.vadReady) throw new Error('init');
         if (speech) {
           const path = root + 'matcha-zh-en/';
@@ -85,12 +92,18 @@ struct Index {
           const name = stem + '.pcm';
           const result = await engine.coreSessionRunReplayAsync(handle, root + name, name, 'zh', true, speech);
           if (!result.ok || !result.turnCount) throw new Error(result.errorMessage);
-          this.save(variant + '-' + stem + '.metrics.json', result.metricsJson);
+          const metrics = JSON.parse(result.metricsJson) as Record<string, Object>;
+          metrics['runId'] = runId;
+          metrics['speechRequired'] = speech;
+          this.save(variant + '-' + stem + '.metrics.json', JSON.stringify(metrics));
         }
       } finally { engine.coreSessionRelease(handle); }
     }
+    const completion: Record<string, Object> = {
+      'runId': runId, 'manual': manual, 'speech': speech, 'variants': variants
+    };
+    this.save('done.txt', JSON.stringify(completion));
     this.status = 'Done';
-    this.save('done.txt', 'ok');
   }
   build() { Column() { Text(this.status) } }
 }

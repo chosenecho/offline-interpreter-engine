@@ -80,12 +80,16 @@ python tools/benchmark_matrix.py --serial DEVICE --models out/models --fixtures 
 
 评分沿用 score_replay.py 的严格参考断句和延迟限制。检查两组 gate.log 及 result.json，保留失败轮次。WER 和说话人匹配不评估翻译语义或 TTS 音质。
 
-对同一设备、构建、模型、线程配置和样本的三轮或更多独立回放，分别运行以下命令。脚本校验目录后缀、后端、快照时间、样本完整性和各轮原有评分门槛。保留原始目录名，记录构建和输入哈希，避免混用不同实验。脚本不自动修改发布配置。
+对同一设备、构建、模型、线程配置和样本的三轮或更多独立回放，分别运行以下命令。脚本校验目录后缀、后端、设备端生成的 runId、样本完整性和各轮原有评分门槛。保留原始目录名，记录构建和输入哈希，避免混用不同实验。脚本不自动修改发布配置。
 
 ~~~powershell
 python tools/qualify_replay.py --backend kleidiai out/run1/q4_k_m out/run2/q4_k_m out/run3/q4_k_m
 python tools/qualify_replay.py --backend kleidiai out/run1/q8_0 out/run2/q8_0 out/run3/q8_0
 ~~~
+
+每次启动新版 MatrixReplay 时生成一个 UUID，写入状态、指标和最后生成的 done.txt。收集按完成标记中的实际运行模式评分，重复收集或重新评分沿用原 runId。savedAtMs 仅记录主机保存时间。历史报告可继续用于基线对比，缺少设备标识或验收配置时须重新运行才能参与正式复核。
+
+验证播报时，在启动前放置 speech.flag，并在上述复核命令中加上 `--require-speech`。这会拒绝整批未开启播报检查的结果。即使省略此参数，复核也会重检原有播报要求。各轮验收选项及阈值必须一致，且每轮都须通过原有检查和默认矩阵门槛。仅评分、单轮失败或规则版本不匹配的结果不能通过复核。
 
 ### 首次预览与播报回归
 

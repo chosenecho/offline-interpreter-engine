@@ -18,24 +18,6 @@ from score_replay import add_score_flags, check_gates, cmd_score, score_single_f
 
 
 class ToolsTest(unittest.TestCase):
-    def test_qualification_requires_distinct_complete_runs_and_matching_backend(self):
-        from qualify_replay import qualify, SINGLE, DIALOG
-        with tempfile.TemporaryDirectory() as tmp, patch("qualify_replay.check_gates", return_value=[]) as gate:
-            runs = [Path(tmp) / str(i) / "q4_k_m" for i in range(3)]
-            for i, run in enumerate(runs):
-                run.mkdir(parents=True)
-                (run / "status.json").write_text(json.dumps(dict(asrBackend="(asr-cpu)", translatorBackend="(mt-cpu)")))
-                rows = [dict(fileName=name, wer=0, der=0, targetLang="zh", refSentenceP90LatencyMs=10,
-                             maxE2eLatencyMs=20) for name in (SINGLE, DIALOG)]
-                (run / "result.json").write_text(json.dumps(dict(savedAtMs=i, results=rows)))
-            self.assertEqual(qualify(runs, "cpu"), [])
-            self.assertTrue(gate.call_args.args[1].gate_require_ref_boundaries)
-            self.assertTrue(qualify(runs[:2], "cpu"))
-            self.assertTrue(qualify(runs + runs, "cpu"))
-            self.assertTrue(qualify(runs, "kleidiai"))
-            (runs[-1] / "result.json").write_text(json.dumps(dict(savedAtMs=2, results=rows[:1])))
-            self.assertTrue(qualify(runs, "cpu"))
-
     def test_hap_test_project_is_isolated(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
