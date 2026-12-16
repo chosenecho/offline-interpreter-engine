@@ -72,6 +72,7 @@ SpeakerExtractResult CamppEngine::extract_masked(
     const int sr = sample_rate > 0 ? sample_rate : 16000;
 
     auto clean_raw = extract_masked_clean_speech(samples, count, clean_mask, mask_len, frame_hop_samples);
+    res.clean_samples = static_cast<int64_t>(clean_raw.size());
     if (clean_raw.size() < 400) {
         clean_raw.assign(samples, samples + count);
         res.clean_duration_sec = 0.0;

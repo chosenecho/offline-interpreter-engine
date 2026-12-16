@@ -133,6 +133,7 @@ struct SpeakerExtractOut {
     float clean_duration_sec = 0.0f;
     bool low_quality = false;
     bool ok = false;
+    int64_t clean_samples = -1;
 };
 
 struct SpeakerAnalysis {
@@ -143,6 +144,7 @@ struct SpeakerAnalysis {
     float overlap_ratio = 0.0f;
     bool low_quality = false;
     int64_t speaker_ms = 0;
+    int64_t clean_samples = -1;
 };
 
 struct SpeakerSegmentSlice {
@@ -159,6 +161,7 @@ using SpeakerExtractorFn = std::function<SpeakerExtractOut(const float* pcm, siz
 
 class SpeakerSwitchAnalyzer {
 public:
+    static bool split_from_probe(const ClusterMatchProbe& p, const std::string& cur_spk, float clean_sec, bool low_quality, float overlap_ratio);
     static bool should_split_sentence_card(
         bool multi_speaker_enabled,
         const SpeakerClusterer& clusterer,

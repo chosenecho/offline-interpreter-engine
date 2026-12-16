@@ -2,7 +2,7 @@
 
 # offline-interpreter-engine
 
-[English](README.md) · [版本说明与路线图](CHANGELOG.md#中文概览) · [接口约定](docs/api.md) · [移动端构建](docs/mobile.md) · [验证记录](docs/validation.md)
+[English](README.md) · [版本说明与路线图](CHANGELOG.md#中文概览) · [接口约定](docs/api.md) · [移动端构建](docs/mobile.md) · [验证记录](docs/validation.md) · [同传实验室](docs/interpreter-lab.md)
 
 在 HarmonyOS 和 Android 上进行中英双向听译。应用可实时显示双语字幕，也可播放译音。模型准备好后，识别、说话人区分、翻译和合成都在设备上运行。
 

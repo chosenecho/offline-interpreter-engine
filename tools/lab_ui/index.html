@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src data:">
+<title>耳边译 · 同传实验室</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6fa;color:#172b44;font:14px/1.55 "Segoe UI","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+header{background:#10243d;color:white}main,header>div{width:min(1450px,95%);margin:auto;padding:16px 0}
+h1,h2,p{margin:0}h1{font-size:19px}h2,summary{font-size:16px;font-weight:650}summary{cursor:pointer}
+.row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.grow{flex:1;min-width:0}
+.logo{font: bold 20px monospace;color:#51e0cb;letter-spacing:-2px}
+button,select,.btn,input{font:inherit;background:white;color:inherit;border:1px solid #d6dfe9;border-radius:7px;padding:6px 11px;cursor:pointer;max-width:100%}
+button:hover,select:hover{border-color:#13887a;background:#ecf9f8}.primary,.btn{background:#126f68;color:white;border:0}.primary:hover,.btn:hover{background:#0d5652}
+section,details,.card{background:white;border:1px solid #dfe5ed;border-radius:12px;padding:16px;margin-bottom:14px;min-width:0}
+small,.muted{font-size:12px;color:#627389}.stats{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.card{padding:12px 16px}.card strong{display:block;font-size:25px;line-height:1.4}
+.bad,mark{color:#b63821;background:#ffe8dc}.ok{color:#096e59;background:#dff6ed}.tag,mark{padding:2px 6px;border-radius:5px}
+.split{display:grid;grid-template-columns:1.5fr 1fr;gap:14px}.scroll{overflow:auto;max-height:420px;margin-top:10px}
+.item{width:100%;display:block;text-align:left;border:0;border-radius:0;padding:11px;border-bottom:1px solid #e5ebf2;overflow-wrap:anywhere}
+.active{background:#edf5ff;box-shadow:inset 3px 0 #356dcc}
+#plot{margin:16px 6px 12px 76px;position:relative;cursor:crosshair}
+.track{height:29px;margin:5px 0;background:#f1f5f9;position:relative;border-radius:5px}
+.track>span{position:absolute;left:-75px;line-height:29px;font-size:12px}
+.bar{position:absolute;top:2px;bottom:2px;border:none;min-width:3px;padding:0;color:white;overflow:hidden;font-size:12px;border-radius:4px}
+.bar:hover{outline:2px solid #17324b;z-index:2;color:#153959}
+#cursor{position:absolute;top:0;bottom:0;width:2px;background:#e14a27;pointer-events:none;z-index:4}
+#cursor:before{content:"";display:block;border:5px solid transparent;border-top-color:#e14a27;transform:translateX(-4px)}
+pre{background:#f3f6fa;font:12px/1.55 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;padding:12px;border-radius:7px;max-height:260px;overflow:auto}
+table{width:100%;border-collapse:collapse;text-align:left;white-space:nowrap}td,th{border-bottom:1px solid #e1e8f0;padding:8px}
+#time{color:#116f68;font:bold 17px monospace}#range{accent-color:#126f68;width:100%;padding:0}
+#events{max-height:205px}.hint{margin-top:8px;overflow-wrap:anywhere}
+@media(max-width:950px){.stats{grid-template-columns:repeat(3,1fr)}.split{grid-template-columns:1fr}}
+@media(max-width:620px){.stats{grid-template-columns:repeat(2,1fr)}.row>.grow{flex-basis:100%}.card strong{font-size:20px}}
+</style>
+<header><div class="row"><span class="logo">▂▅█▃▆▂</span><h1 class="grow">耳边译　同传实验室</h1>
+<span>本地离线 · 无麦克风</span><button class="btn" id="load">＋ 添加报告</button><input type="file" id="files" accept=".json" multiple hidden></div></header>
+<main>
+<p id="notice" role="status">添加一份或多份 tools/lab 的 report.json 开始复盘。</p>
+<div id="work" hidden>
+<section><div class="row"><b>当前实验</b><select class="grow" id="run" aria-label="当前实验"></select>
+<b>对照</b><select class="grow" id="base" aria-label="对照"></select><span id="status" class="tag"></span></div>
+<div id="warning" class="hint"></div></section>
+<div class="stats" id="cards"></div>
+<section>
+<div class="row"><h2 class="grow">回放时间轴</h2><button id="prev">上一步</button><button class="primary" id="play">▶ 播放</button><button id="next">下一步</button>
+<select id="rate" aria-label="倍速"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select> 倍
+<label><input type="checkbox" id="sound">合成原声</label><b id="time"></b></div>
+<div id="plot"></div><input id="range" type="range" min="0" step="1" value="0" aria-label="播放位置">
+<div class="muted" id="hint"></div></section>
+<div class="split"><section>
+<div class="row"><h2 class="grow">逐句对齐</h2><button id="issue">下一处异常 ↓</button></div>
+<p id="legend" class="muted hint"></p><div class="scroll" id="sentences"></div></section>
+<section><div class="row"><h2 class="grow">引擎事件</h2><select id="filter" aria-label="事件类型"></select></div>
+<div class="scroll" id="events"></div><pre id="detail"></pre></section></div>
+<details><summary>参数、评分与来源</summary><div class="split"><pre id="params"></pre><pre id="comparison"></pre></div></details>
+<section><h2>历史回归</h2><div class="scroll"><table id="history"></table></div></section></div>
+<audio id="audio" preload="metadata"></audio>
+</main>
+<script>
+'use strict'
+const [reports,samples]=[[],{}]/*payload*/
+const $=id=>document.getElementById(id)
+const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')
+const sec=v=>(v/1000).toFixed(3)+' s'
+const json=v=>JSON.stringify(v,null,2)
+const pct=v=>(v*100).toFixed(1)+'%'
+const runs=[],audio=$('audio')
+let r,events,visible,position=0,duration,playing=false,frame,last,issues,current=-1
+function append(name,doc){
+ if(doc.schema!==1||!Array.isArray(doc.runs))throw Error('需要 lab schema 1')
+ const rows=doc.runs.filter(x=>x.mode!=='prepare')
+ if(!rows.length||!rows.every(x=>x.scores&&Array.isArray(x.reference?.sentences)&&Array.isArray(x.metrics?.turns)&&Array.isArray(x.scores.completionDelaysMs)))throw Error('缺少已评分实验')
+ const {runs:unused,...meta}=doc
+ for(const row of rows){
+   const nameText=`${runs.length+1} · ${name} / ${row.id} [${row.mode}]`
+   for(const id of ['run','base'])$(id).add(new Option(nameText,runs.length))
+   runs.push({...row,nameText,meta})
+ }
+}
+$('base').add(new Option('不对比',''))
+$('load').onclick=()=>$('files').click()
+$('files').onchange=async e=>{
+ const errors=[],start=runs.length
+ for(const f of e.target.files)try{append(f.name,JSON.parse(await f.text()))}catch(err){errors.push(f.name+' '+err.message)}
+ if(runs.length>start){if(start)$('base').value=$('run').value; $('run').value=start;render()}
+ $('notice').textContent=errors.join(' / ')
+ e.target.value=''
+}
+const fields=[['wer','词错率',pct],['speakerErrors','说话人错词'],['incompleteSentences','未完成句'],['latencyP50Ms','句尾 P50 · ms'],['latencyP95Ms','句尾 P95 · ms'],['promptLeaks','提示泄漏']]
+function summary(x){
+ if(!x)return '选择对照实验查看参数和评分'
+ const {id,mode,params,scores,regressions,provenance,meta,pcmSha256}=x
+ return json({id,mode,params,scores,regressions,perf:x.metrics.perf,pcmSha256,provenance,meta})
+}
+function compare(){
+ const b=runs[$('base').value]
+ $('params').textContent=summary(r)
+ $('comparison').textContent=summary(b)
+ $('cards').innerHTML=fields.map(([key,title,fmt=String])=>{
+   const v=r.scores[key],w=b?.scores[key],d=v-w
+   return `<div class="card"><small>${title}</small><strong>${v==null?'—':esc(fmt(v))}</strong>${!b?'':v==null||w==null?'—':`<small class="tag ${d>0?'bad':d<0?'ok':''}">Δ ${d>0?'+':''}${esc(fmt(d))}</small>`}</div>`
+ }).join('')
+ const warnings=[...(r.regressions||[])]
+ if(r.params?.fast)warnings.push('加速投送，时间不代表用户延迟')
+ if(r.mode==='simulate')warnings.push('虚拟时钟，转写与分段固定')
+ if(b&&(b.pcmSha256!==r.pcmSha256||b.meta.referenceSha256!==r.meta.referenceSha256||b.mode!==r.mode||b.params?.fast!==r.params?.fast))warnings.push('输入、参考或计时方式不同，差值仅供诊断')
+ $('warning').textContent=warnings.join('　·　')
+ $('status').className='tag '+(r.passed?'ok':'bad')
+ $('status').textContent=r.passed?'达标':'未达标'
+}
+// Mirror scoring.py traceback so a split turn can be linked to its actual words.
+const words=t=>t.toLowerCase().replace(/(\d+(?:\.\d+)?)%/g,'$1 percent').match(/[a-z0-9']+|[\u4e00-\u9fff]/g)||[]
+function match(a,b){
+ const map=[]
+ if(a.length*b.length>16000000)return null
+ const path=[new Uint8Array(b.length+1).fill(2)]
+ let prev=Array.from(path[0],(_,i)=>i)
+ for(const token of a){
+  const row=new Uint8Array(b.length+1),cost=[path.length]
+  row[0]=1
+  b.forEach(([word],j)=>{
+   const x=prev[j]+(token!==word),y=prev[j+1]+1,z=cost[j]+1
+   const c=Math.min(x,y,z)
+   cost.push(c);row[j+1]=c===x?0:c===y?1:2
+  })
+  path.push(row);prev=cost
+ }
+ let i=a.length,j=b.length
+ while(i||j){
+  const op=path[i][j]
+  if(op!==2)i--
+  if(op!==1)j--
+  if(!op&&a[i]===b[j][0])map[i]=b[j][1]
+ }
+ return map
+}
+function sentences(){
+ const s=r.scores,refs=r.reference.sentences,turns=r.metrics.turns
+ const tokenized=refs.map(x=>words(x.text))
+ const aligned=match(tokenized.flat(),turns.flatMap(t=>words(t.source).map(w=>[w,t])))
+ let n=0
+ issues=[]
+ $('legend').textContent=`${s.referenceWords} 词 · 替换 ${s.substitutions} / 删除 ${s.deletions} / 插入 ${s.insertions} · 高亮为错分或未匹配词 · 词号从 1 开始`+(aligned?'':' · 长文本按时间重叠关联')
+ $('sentences').innerHTML=refs.map((x,i)=>{
+  const delay=s.completionDelaysMs[i],hits=new Set()
+  const line=tokenized[i].map(w=>{
+   const turn=aligned?.[n]
+   n++
+   if(turn)hits.add(turn)
+   const kind=s.speakerErrorWords.includes(n)?'错分':s.unmatchedWords.includes(n)?'未匹配':''
+   if(!kind)return esc(w)
+   issues.push({i,turn})
+   return `<mark data-issue="${issues.length-1}" title="${kind} #${n}">${esc(w)} <sup>${n}</sup></mark>`
+  }).join(' ')
+  if(!hits.size)turns.filter(t=>t.audioEndMs>x.startMs&&t.audioStartMs<x.endMs).forEach(t=>hits.add(t))
+  if(delay==null&&!issues.some(o=>o.i===i))issues.push({i})
+  return `<button class="item" data-s="${i}"><small>参考 ${esc(x.speaker)}　${sec(x.startMs)} – ${sec(x.endMs)}　·　${delay==null?'未完成':'句尾延迟 '+sec(delay)}</small><br><b>${line.includes('<mark')?line:esc(x.text)}</b>${[...hits].map(t=>`<div>${esc(t.speakerId)}　${esc(t.source)}<br><span style="color:#126f68">${esc(t.translation)}</span></div>`).join('')}</button>`
+ }).join('')
+ $('issue').disabled=!issues.length
+ current=-1
+}
+function jump(i){
+ const o=issues[current=i],t=o.turn
+ seek(r.reference.sentences[o.i].startMs)
+ $('sentences').children[o.i].scrollIntoView({block:'nearest'})
+ const e=t&&events.filter(x=>x.event==='sentence'&&x.recordId===t.recordId).sort((a,b)=>Math.abs(a.wallMs-t.asrCommittedRelMs)-Math.abs(b.wallMs-t.asrCommittedRelMs))[0]
+ if(e||t){$('detail').textContent=json({sentence:e,turn:t});if(e){$('filter').value='sentence';filter();highlight(visible.indexOf(e))}}
+}
+$('issue').onclick=()=>jump((current+1)%issues.length)
+$('sentences').onclick=e=>{
+ const m=e.target.closest('mark'),b=e.target.closest('button')
+ if(m)jump(+m.dataset.issue)
+ else if(b)seek(r.reference.sentences[b.dataset.s].startMs)
+}
+function timeline(){
+ const m=r.metrics
+ events=[...(m.labTrace||[]),
+ ...(m.partials||[]).map(p=>({...p,event:'partial',wallMs:p.doneRelMs})),
+ ...m.turns.flatMap(t=>[{...t,event:'ASR 提交',wallMs:t.asrCommittedRelMs},{...t,event:'翻译完成',wallMs:t.translationDoneRelMs}])]
+ .filter(e=>Number.isFinite(e.wallMs)&&e.wallMs>=0).sort((a,b)=>a.wallMs-b.wallMs)
+ duration=Math.max(1,r.durationMs,m.wallElapsedMs||0,events.at(-1)?.wallMs||0)
+ $('range').max=duration
+ const bar=(a,b,title,color,label='')=>`<button class="bar" style="left:${100*a/duration}%;width:${100*Math.max(0,b-a)/duration}%;background:${color}" title="${esc(title)} · ${sec(a)}" data-ms="${Number(a)}">${esc(label)}</button>`
+ const track=(title,items)=>`<div class="track"><span>${title}</span>${items.join('')}</div>`
+ const color=id=>id==='A'?'#157e77':'#4266ac'
+ $('plot').innerHTML=track('参考音频',r.reference.sentences.map(x=>bar(x.startMs,x.endMs,x.text,color(x.speaker),x.speaker)))+
+ track('识别音频',m.turns.map(t=>bar(t.audioStartMs,t.audioEndMs,t.source,color(t.speakerId),t.speakerId)))+
+ track('增量识别',(m.partials||[]).map(p=>bar(p.startRelMs,p.doneRelMs,'partial','#839bb5')))+
+ track('ASR 提交',m.turns.map(t=>bar(t.asrCommittedRelMs,t.asrCommittedRelMs,t.source,'#007c80')))+
+ track('翻译等待¹',m.turns.map(t=>bar(t.asrCommittedRelMs,t.translationDoneRelMs,t.translation,'#bf7824')))+
+ '<div id="cursor"></div>'
+ $('hint').textContent='前两轨为录音时间，其余为运行时间。¹ 含排队和翻译。单步按右侧事件筛选移动。'+(samples[r.pcmSha256]?'':'此输入仅可静默回放。')
+ $('filter').replaceChildren(new Option('全部（隐藏帧）',''),...[...new Set(events.map(e=>e.event))].map(k=>new Option(k,k)))
+ filter()
+}
+function filter(){
+ visible=events.filter(x=>$('filter').value?x.event===$('filter').value:x.event!=='frame')
+ $('events').innerHTML=visible.map((e,i)=>`<button class="item" data-i="${i}"><small>${sec(e.wallMs)}</small>　${esc(e.event)} ${e.recordId?'#'+esc(e.recordId):''} ${e.lowQuality?'· 低质量':''} ${e.waitMs!=null?'等待 '+esc(e.waitMs)+' ms':''}</button>`).join('')||'无事件'
+ highlight(visible.findLastIndex(x=>x.wallMs<=position))
+}
+let selected=-1
+function highlight(i){
+ selected=i
+ const list=$('events'),item=list.children[i]
+ list.querySelector('.active')?.classList.remove('active')
+ if(item){item.classList.add('active');list.scrollTop=item.offsetTop-list.firstElementChild.offsetTop}
+ const e=visible[i]
+ $('detail').textContent=e?json({...e,...(e.cleanSamples!=null?{cleanMs:e.cleanSamples/16,thresholdMs:e.qualityThresholdSamples/16}:{})}):'点击事件查看原始字段'
+}
+$('filter').onchange=filter
+$('events').onclick=e=>{
+ const b=e.target.closest('button')
+ if(b){const i=+b.dataset.i;seek(visible[i].wallMs);highlight(i)}
+}
+$('plot').onclick=e=>{
+ const box=$('plot').getBoundingClientRect()
+ seek(e.target.dataset.ms??(e.clientX-box.left)/box.width*duration)
+}
+function step(d){
+ const i=selected>=0&&visible[selected]?.wallMs>=position?selected+d:d>0?visible.findIndex(e=>e.wallMs>position):visible.findLastIndex(e=>e.wallMs<position)
+ if(visible[i]){seek(visible[i].wallMs);highlight(i)}
+ else seek(d>0?duration:0)
+}
+$('prev').onclick=()=>step(-1)
+$('next').onclick=()=>step(1)
+function draw(t){
+ position=Math.min(duration,Math.max(0,+t))
+ $('time').textContent=sec(position)+' / '+sec(duration)
+ $('range').value=position
+ $('cursor').style.left=(position/duration*100)+'%'
+ const idx=visible.findLastIndex(e=>e.wallMs<=position)
+ if(idx!==selected)highlight(idx)
+ const list=$('sentences')
+ const i=r.reference.sentences.findLastIndex(s=>s.startMs<=position)
+ const item=list.children[i]
+ if(item&&!item.classList.contains('active')){
+   list.querySelector('.active')?.classList.remove('active')
+   item.classList.add('active');list.scrollTop=item.offsetTop-list.firstElementChild.offsetTop
+ }else if(!item)list.querySelector('.active')?.classList.remove('active')
+}
+function stop(){
+ playing=false;cancelAnimationFrame(frame);audio.pause();$('play').textContent='▶ 播放'
+}
+function seek(t){stop();draw(t)}
+$('range').oninput=e=>seek(e.target.value)
+function tick(now){
+ if(!playing)return
+ const t=$('sound').checked&&!audio.paused?audio.currentTime*1000:position+(now-last)*+$('rate').value
+ last=now;draw(t)
+ if(position>=duration)stop()
+ else frame=requestAnimationFrame(tick)
+}
+$('rate').onchange=()=>audio.playbackRate=+$('rate').value
+$('sound').onchange=stop
+$('play').onclick=()=>{
+ if(playing)return stop()
+ if(position>=duration)draw(0)
+ if($('sound').checked&&position<r.durationMs){
+  audio.currentTime=position/1000;audio.playbackRate=+$('rate').value
+  audio.play().catch(err=>{if(err.name!=='AbortError')$('notice').textContent='音频不可用，继续静默回放'})
+ }
+ playing=true;last=performance.now();$('play').textContent='Ⅱ 暂停';frame=requestAnimationFrame(tick)
+}
+function render(){
+ stop();position=0
+ r=runs[$('run').value]
+ $('work').hidden=false
+ $('notice').textContent=''
+ $('sound').checked=false
+ $('sound').disabled=!Object.hasOwn(samples,r.pcmSha256)
+ audio.removeAttribute('src')
+ if(!$('sound').disabled)audio.src='data:audio/wav;base64,'+samples[r.pcmSha256]
+ compare();sentences();timeline();draw(0)
+ $('history').innerHTML='<tr><th>选择实验</th><th>修订</th>'+fields.map(([,label])=>'<th>'+label+'</th>').join('')+'<th>验收</th></tr>'+
+ runs.map((x,i)=>`<tr class="${x===r?'active':''}"><td><button data-run="${i}">${esc(x.nameText)}</button></td><td>${esc(x.meta.revision?.slice(0,8))}</td>${fields.map(([k,,fmt=String])=>`<td>${x.scores[k]==null?'—':esc(fmt(x.scores[k]))}</td>`).join('')}<td class="${x.passed?'ok':'bad'}">${esc(x.regressions?.join(' / ')||(x.passed?'达标':'未达标'))}</td></tr>`).join('')
+}
+$('history').onclick=e=>{if(e.target.dataset.run){$('run').value=e.target.dataset.run;render();window.scrollTo(0,0)}}
+$('run').onchange=render
+$('base').onchange=compare
+for(const [name,doc] of reports)append(name,doc)
+if(runs.length)render()
+</script>
+</html>

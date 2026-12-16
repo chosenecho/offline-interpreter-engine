@@ -8,7 +8,7 @@
 namespace {
 int usage(int code) {
     std::cerr << "interpreter_probe --models DIR --input FILE.pcm|FILE.wav "
-                 "[--target zh|en] [--fast] [--tts] [--expect-silence] [--output FILE.json]\n";
+                 "[--target zh|en] [--preset FAST|BALANCED|LONG] [--fast] [--tts] [--expect-silence] [--output FILE.json]\n";
     return code;
 }
 
@@ -21,7 +21,7 @@ bool readable(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string root, input, output, target = "zh";
+    std::string root, input, output, target = "zh", preset = "BALANCED";
     bool realtime = true, tts = false, silence = false;
     for (int i = 1; i < argc; ++i) {
         const std::string key(argv[i]);
@@ -31,11 +31,13 @@ int main(int argc, char** argv) {
         else if (key == "--expect-silence") silence = true;
         else if (i + 1 == argc || std::string(argv[i+1]).rfind("--", 0) == 0) return usage(2);
         else if (key == "--models") root = argv[++i];
+        else if (key == "--preset") preset = argv[++i];
         else if (key == "--target") target = argv[++i];
         else if (key == "--input") input = argv[++i];
         else if (key == "--output") output = argv[++i];
         else return usage(2);
     }
+    if (preset != "FAST" && preset != "BALANCED" && preset != "LONG") return usage(2);
     if (root.empty() || input.empty() || (target != "zh" && target != "en")) return usage(2);
     if (!readable(input)) return 4;
     const auto core = offline_ai::core_models_at(root);
@@ -49,6 +51,10 @@ int main(int argc, char** argv) {
             if (!readable(*path)) return 3;
     }
     offline_ai::CoreSession session;
+    offline_ai::SessionConfig config;
+    config.vad_preset_id = preset;
+    config.target_lang_code = target;
+    session.update_config(config);
     const auto status = session.init_core_models(core);
     std::cerr << session.serialize_engine_status_json(status) << '\n';
     if (!status.vad_ready || !status.asr_ready || !status.speaker_ready || !status.translator_ready) return 3;

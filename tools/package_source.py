@@ -48,7 +48,8 @@ def tree(root, revision):
 
 def check_text(name, data):
     path = PurePosixPath(name)
-    if path.name not in {"LICENSE", ".gitignore", ".gitattributes"} and path.suffix not in TEXT:
+    if (path.name not in {"LICENSE", ".gitignore", ".gitattributes"} and path.suffix not in TEXT
+            and name not in {"tools/lab_ui/index.html", "tools/lab_worker/replay.sh"}):
         raise ValueError(f"Unexpected source file type: {name}")
     if b"\0" in data:
         raise ValueError(f"Binary payload in source: {name}")

@@ -299,16 +299,28 @@ void SpeakerClusterer::update_centroid(SpeakerClusterNode& c, const std::vector<
 
 bool SpeakerSwitchAnalyzer::should_split_sentence_card(
     bool multi, const SpeakerClusterer& cl, const std::string& cur_spk, const SpeakerAnalysis& a) {
-    if (!multi || cur_spk.empty() || a.embedding.empty() || a.low_quality || a.clean_sec < 0.65f) return false;
-    const ClusterMatchProbe p = cl.classify_embedding(a.embedding);
+    if (!multi || cur_spk.empty() || a.embedding.empty() || a.clean_sec < 0.65f) return false;
+    return split_from_probe(cl.classify_embedding(a.embedding), cur_spk, a.clean_sec, a.low_quality, a.overlap_ratio);
+}
+
+bool SpeakerSwitchAnalyzer::split_from_probe(const ClusterMatchProbe& p, const std::string& cur_spk,
+                                              float clean_sec, bool low_quality, float overlap_ratio) {
+    if (cur_spk.empty() || clean_sec < 0.65f) return false;
+    // Reuse a well-separated known voice only. The low-quality flag still
+    // prevents cluster creation, centroid updates and history enrollment.
+    if (low_quality) {
+        return clean_sec >= 0.75f && clean_sec < 0.90f && overlap_ratio < 0.20f &&
+               p.cluster_count >= 2 && !p.speaker_id.empty() && p.speaker_id != cur_spk &&
+               p.best_sim >= 0.66f && p.margin >= 0.25f;
+    }
     if (p.cluster_count >= 2) {
         if (!p.speaker_id.empty() && p.speaker_id != cur_spk)
-            return (a.clean_sec >= 1.20f && p.best_sim >= 0.45f && p.margin >= 0.08f) ||
-                   (a.clean_sec >= 0.85f && p.best_sim >= 0.45f && p.margin >= 0.10f) ||
-                   (a.clean_sec >= 0.65f && p.best_sim >= 0.50f && p.margin >= 0.18f);
-        return a.clean_sec >= 1.40f && p.best_sim < 0.42f;
+            return (clean_sec >= 1.20f && p.best_sim >= 0.45f && p.margin >= 0.08f) ||
+                   (clean_sec >= 0.85f && p.best_sim >= 0.45f && p.margin >= 0.10f) ||
+                   (clean_sec >= 0.65f && p.best_sim >= 0.50f && p.margin >= 0.18f);
+        return clean_sec >= 1.40f && p.best_sim < 0.42f;
     }
-    return p.cluster_count == 1 && ((a.clean_sec >= 1.40f && p.best_sim < 0.46f) || (a.clean_sec >= 0.85f && p.best_sim < 0.32f));
+    return p.cluster_count == 1 && ((clean_sec >= 1.40f && p.best_sim < 0.46f) || (clean_sec >= 0.85f && p.best_sim < 0.32f));
 }
 
 float SpeakerSwitchAnalyzer::window_rms(const float* pcm, size_t n, size_t center, size_t half) {

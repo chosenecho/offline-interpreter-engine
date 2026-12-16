@@ -246,6 +246,7 @@ private:
         bool active_card_has_sentences = false, ended = false, had_valley_split = false, vad_speech_since_step = true;
         size_t vad_shed_samples = 0, pending_carry_samples = 0, stream_base_sample = 0;
         size_t pushed_samples = 0, audio_pcm_base_sample = 0, overlap_prefix_samples = 0;
+        int64_t file_start = 0;
         size_t quiet_at_pending_samples = 0;
         int64_t last_partial_cost_ms = 0;
         std::vector<float> pending_pcm, audio_pcm;
@@ -257,6 +258,7 @@ private:
         std::optional<SpeechSegment> segment;
         std::shared_ptr<LiveUtteranceState> live;
         bool split_done = false;
+        int64_t file_start = 0;
     };
 
     struct TtsStreamState {
@@ -272,7 +274,16 @@ private:
 
     struct EnqueueFinalOutcome { bool subtitles_changed = false, backpressure = false; };
 
+    void lab_queue_locked(const char* event, int segment, int64_t record, size_t depth);
     struct ReplayTelemetry {
+        struct Event {
+            std::string json_prefix;
+            int64_t card_id = -1;
+        };
+        bool trace = false;
+        int asr_delay = 0, mt_delay = 0, tts_delay = 0;
+        int64_t frame_end = 0;
+        std::vector<Event> events;
         bool active = false, tts_enabled = false;
         int64_t origin_wall_ms = 0, max_partial_gap_ms = 0;
         int partial_step_count = 0, skipped_busy_partial_count = 0, asr_cached_kv_count = 0, tts_renderer_recreates = 0;
@@ -372,7 +383,8 @@ private:
     SpeakerAnalysis run_speaker_analysis(int segment_id, const float* pcm, size_t n);
     SpeakerExtractOut run_campp_extract(const float* pcm, size_t n);
     void dispatch_committed_sentence(const std::shared_ptr<LiveUtteranceState>& live, const CommittedSentence& cs,
-                                     const std::vector<float>& audio_slice, const std::string& lang,
+                                     const std::vector<float>& audio_slice, size_t slice_start, size_t slice_size,
+                                     const std::string& lang,
                                      LanguageBasis lang_basis, int64_t asr_ms, const std::string& remaining_tail,
                                      bool is_final_turn_end, const std::string& cause,
                                      const std::optional<SpeakerAnalysis>& precomputed_analysis = std::nullopt);

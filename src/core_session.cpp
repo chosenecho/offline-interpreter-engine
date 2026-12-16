@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <iomanip>
 #include <fstream>
 #include <future>
 #include <limits>
@@ -145,8 +147,9 @@ struct ActiveTaskGuard {
 
 std::vector<float> slice_pcm_range(
     const std::vector<float>& buf, size_t buf_base_abs, double start_sec, double end_sec,
-    size_t overlap_prefix_samples, bool fallback_full
+    size_t overlap_prefix_samples, bool fallback_full, size_t& slice_start
 ) {
+    slice_start = buf_base_abs;
     const size_t buf_end_abs = buf_base_abs + buf.size();
     size_t s0 = static_cast<size_t>(std::max<int64_t>(0, static_cast<int64_t>(std::floor(start_sec * kSampleRate))));
     size_t s1 = static_cast<size_t>(std::min<int64_t>(static_cast<int64_t>(buf_end_abs), static_cast<int64_t>(std::ceil(end_sec * kSampleRate))));
@@ -157,6 +160,7 @@ std::vector<float> slice_pcm_range(
     size_t r1 = s1 > buf_base_abs ? std::min(buf.size(), s1 - buf_base_abs) : 0;
     if (!fallback_full && r1 <= r0) r1 = std::min(buf.size(), r0 + 3200);
     if (r1 > r0 && r1 <= buf.size()) {
+        slice_start += r0;
         return std::vector<float>(buf.begin() + static_cast<ptrdiff_t>(r0), buf.begin() + static_cast<ptrdiff_t>(r1));
     }
     return fallback_full ? buf : std::vector<float>{};
@@ -995,6 +999,7 @@ bool CoreSession::handle_utterance_start_locked(
         }
     }
     auto u = std::make_shared<LiveUtteranceState>();
+    u->file_start = replay_tel_.frame_end - static_cast<int64_t>(pre_roll.size());
     u->segment_id = segment_id;
     u->item_id = assembler_.allocate_record_id();
     u->run_epoch = epoch; u->record_serial = rec_serial; u->capture_serial = capture; u->playback_serial = playback_ser;
@@ -1050,6 +1055,7 @@ CoreSession::EnqueueFinalOutcome CoreSession::enqueue_final_item_locked(PendingF
             return out;
         }
     }
+    lab_queue_locked("enqueue", item.segment ? item.segment->segment_id : 0, 0, segment_queue_.size() + 1);
     segment_queue_.push_back(std::move(item));
     out.backpressure = segment_queue_.size() >= 3;
     return out;
@@ -1299,6 +1305,7 @@ void CoreSession::emit_live_preview_tail(
 }
 
 void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> live) {
+    int delay = 0;
     std::shared_ptr<Qwen3AsrEngine> asr_ref;
     std::vector<float> delta;
     bool recent_pause = false;
@@ -1331,10 +1338,12 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
         live->vad_speech_since_step = false;
         if (delta.empty()) return;
         live->pushed_samples += delta.size();
+        if (replay_tel_.active) delay = replay_tel_.asr_delay;
     }
 
     const std::string default_lang = locked_lang == "auto" ? "und" : locked_lang;
     const int64_t t0 = now_epoch_ms();
+    if (delay) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
     const auto step = asr_ref->stream_step(stream_id, delta.data(), delta.size(), false,
         [this, live, epoch, rec_serial, default_lang](const std::string& stable, const std::string& unstable) {
             emit_live_preview_tail(live, live->item_id, epoch, rec_serial, stable + unstable, default_lang, true);
@@ -1342,6 +1351,7 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
     const int64_t asr_ms = now_epoch_ms() - t0;
 
     std::vector<CommittedSentence> committed_batch;
+    std::vector<size_t> starts;
     std::vector<std::vector<float>> committed_slices;
     std::string uncommitted_tail, native_prefix_to_commit, resolved_lang = default_lang;
     LanguageBasis lang_basis = LanguageBasis::Unknown;
@@ -1394,8 +1404,9 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
             live->last_committed_sentence_text = upd.committed.back().text;
             uncommitted_tail = upd.uncommitted_text;
             for (const auto& cs : upd.committed) {
+                starts.push_back(0);
                 committed_slices.push_back(slice_pcm_range(live->audio_pcm, live->audio_pcm_base_sample,
-                    cs.start_sec, cs.end_sec, live->overlap_prefix_samples, false));
+                    cs.start_sec, cs.end_sec, live->overlap_prefix_samples, false, starts.back()));
             }
             committed_batch = std::move(upd.committed);
         } else if (!utf8::trim(upd.uncommitted_text).empty() &&
@@ -1407,7 +1418,7 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
     if (!committed_batch.empty()) {
         if (!utf8::trim(native_prefix_to_commit).empty()) asr_ref->stream_commit_prefix(stream_id, native_prefix_to_commit);
         for (size_t i = 0; i < committed_batch.size(); ++i) {
-            dispatch_committed_sentence(live, committed_batch[i], committed_slices[i], resolved_lang, lang_basis, asr_ms,
+            dispatch_committed_sentence(live, committed_batch[i], committed_slices[i], starts[i], committed_slices[i].size(), resolved_lang, lang_basis, asr_ms,
                                         (i + 1 == committed_batch.size()) ? uncommitted_tail : "", false, "silence");
         }
     }
@@ -1509,6 +1520,7 @@ void CoreSession::drain_segment_queue() {
             if (segment_queue_.empty()) break;
             item = std::move(segment_queue_.front());
             segment_queue_.pop_front();
+            lab_queue_locked("dequeue", item.segment ? item.segment->segment_id : 0, 0, segment_queue_.size());
             bp = segment_queue_.size() >= 3;
         }
         emit_event("backpressure", bp ? "true" : "false");
@@ -1528,12 +1540,12 @@ SpeakerExtractOut CoreSession::run_campp_extract(const float* pcm, size_t n) {
             [campp_ref, copy, prom](const InferenceScheduler::TaskContext& ctx) {
                 if (ctx.cancelled) { prom->set_value({}); return; }
                 const auto r = campp_ref->extract_masked(copy->data(), copy->size(), nullptr, 0, 270, kSampleRate);
-                prom->set_value({r.embedding, static_cast<float>(r.clean_duration_sec), r.low_quality, r.error.empty() && !r.embedding.empty()});
+                prom->set_value({r.embedding, static_cast<float>(r.clean_duration_sec), r.low_quality, r.error.empty() && !r.embedding.empty(), r.clean_samples});
             });
         return fut.get();
     }
     const auto r = campp_ref->extract_masked(pcm, n, nullptr, 0, 270, kSampleRate);
-    return {r.embedding, static_cast<float>(r.clean_duration_sec), r.low_quality, r.error.empty() && !r.embedding.empty()};
+    return {r.embedding, static_cast<float>(r.clean_duration_sec), r.low_quality, r.error.empty() && !r.embedding.empty(), r.clean_samples};
 }
 
 SpeakerAnalysis CoreSession::run_speaker_analysis(int segment_id, const float* pcm, size_t n) {
@@ -1549,6 +1561,7 @@ SpeakerAnalysis CoreSession::run_speaker_analysis(int segment_id, const float* p
     const int64_t t0 = now_epoch_ms();
     const auto ext = run_campp_extract(pcm, n);
     out.speaker_ms = now_epoch_ms() - t0;
+    out.clean_samples = ext.clean_samples;
     if (ext.ok) {
         out.embedding = ext.embedding;
         out.clean_sec = std::max(0.0f, ext.clean_duration_sec);
@@ -1596,10 +1609,15 @@ void CoreSession::process_final_item(PendingFinalItem item) {
             if (!owns_record_locked(seg.run_epoch, seg.record_serial)) return;
             if (turns.size() > 1) {
                 if (live) live->had_valley_split = true;
+                int64_t next_end = (live ? live->file_start + static_cast<int64_t>(live->vad_shed_samples) : item.file_start)
+                    + static_cast<int64_t>(seg.samples.size());
                 for (int i = static_cast<int>(turns.size()) - 1; i >= 1; --i) {
                     const auto& st = turns[static_cast<size_t>(i)];
                     segment_queue_.push_front({SpeechSegment{st.segment_id, seg.run_epoch, seg.record_serial, seg.capture_serial,
-                        seg.playback_serial, st.start_ms, st.end_ms, st.samples, st.cause, st.pause_tail, st.overlap_prefix_samples}, nullptr, true});
+                        seg.playback_serial, st.start_ms, st.end_ms, st.samples, st.cause, st.pause_tail, st.overlap_prefix_samples}, nullptr, true,
+                        next_end - static_cast<int64_t>(st.samples.size())});
+                    next_end -= static_cast<int64_t>(st.samples.size() - st.overlap_prefix_samples);
+                    lab_queue_locked("enqueue", st.segment_id, 0, segment_queue_.size());
                 }
             }
         }
@@ -1614,6 +1632,7 @@ void CoreSession::process_final_item(PendingFinalItem item) {
     std::string locked_lang, hotwords_csv;
     int hw_rev = 0;
     size_t total_streamed = 0, vad_shed = 0;
+    int delay = 0;
     bool can_finalize = false;
     {
         std::lock_guard<std::mutex> lk(state_mu_);
@@ -1624,6 +1643,7 @@ void CoreSession::process_final_item(PendingFinalItem item) {
         hw_rev = live ? live->hotword_revision : hotword_revision_;
         total_streamed = live ? (live->stream_base_sample + live->pushed_samples) : 0;
         vad_shed = live ? live->vad_shed_samples : 0;
+        if (replay_tel_.active) delay = replay_tel_.asr_delay;
         can_finalize = live && live->native_stream_id > 0 && total_streamed <= (vad_shed + seg.samples.size()) && asr_ref;
     }
     if (!can_finalize && live && live->native_stream_id > 0 && asr_ref) {
@@ -1666,6 +1686,7 @@ void CoreSession::process_final_item(PendingFinalItem item) {
                 if (!ctx.cancelled && need_spk && seg_pcm->size() >= 400) {
                     const int64_t t0 = now_epoch_ms();
                     const auto r = campp_ref->extract_masked(seg_pcm->data(), seg_pcm->size(), nullptr, 0, 270, kSampleRate);
+                    a.clean_samples = r.clean_samples;
                     a.speaker_ms = now_epoch_ms() - t0;
                     if (r.error.empty() && !r.embedding.empty()) {
                         a.embedding = r.embedding;
@@ -1685,6 +1706,7 @@ void CoreSession::process_final_item(PendingFinalItem item) {
 
     if (!skip_tail_asr && asr_ref) {
         const int64_t t0 = now_epoch_ms();
+        if (delay) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
         bool done_stream = false, accept_p = true;
         if (can_finalize && live) {
             std::vector<float> delta;
@@ -1753,6 +1775,7 @@ void CoreSession::process_final_item(PendingFinalItem item) {
     auto target = live;
     if (!target) {
         target = std::make_shared<LiveUtteranceState>();
+        target->file_start = item.file_start;
         target->segment_id = seg.segment_id; target->item_id = item_id;
         target->run_epoch = seg.run_epoch; target->record_serial = seg.record_serial;
         target->capture_serial = seg.capture_serial; target->playback_serial = seg.playback_serial;
@@ -1781,8 +1804,11 @@ void CoreSession::process_final_item(PendingFinalItem item) {
         const bool use_whole = !had_mid && upd.committed.size() == 1 && whole_analysis.has_value();
         for (size_t i = 0; i < upd.committed.size(); ++i) {
             const auto& cs = upd.committed[i];
-            const auto slice = slice_pcm_range(seg.samples, vad_shed, cs.start_sec, cs.end_sec, target->overlap_prefix_samples, true);
-            dispatch_committed_sentence(target, cs, slice, final_lang, final_basis, final_asr_ms, "",
+            size_t start = 0;
+            const auto slice = slice_pcm_range(seg.samples, vad_shed, cs.start_sec, cs.end_sec, target->overlap_prefix_samples, true, start);
+            const size_t skip = seg.samples.size() > seg.overlap_prefix_samples + 8000 ? seg.overlap_prefix_samples : 0;
+            dispatch_committed_sentence(target, cs, slice, use_whole ? vad_shed + skip : start,
+                                        use_whole ? seg.samples.size() - skip : slice.size(), final_lang, final_basis, final_asr_ms, "",
                                         i + 1 == upd.committed.size(), seg.cause, use_whole ? whole_analysis : std::nullopt);
         }
     }
@@ -1796,7 +1822,7 @@ void CoreSession::process_final_item(PendingFinalItem item) {
 
 void CoreSession::dispatch_committed_sentence(
     const std::shared_ptr<LiveUtteranceState>& live, const CommittedSentence& cs, const std::vector<float>& audio_slice,
-    const std::string& lang, LanguageBasis lang_basis, int64_t asr_ms, const std::string& remaining_tail,
+    size_t slice_start, size_t slice_size, const std::string& lang, LanguageBasis lang_basis, int64_t asr_ms, const std::string& remaining_tail,
     bool is_final_turn_end, const std::string& cause, const std::optional<SpeakerAnalysis>& precomputed_analysis
 ) {
     SpeakerAnalysis analysis;
@@ -1827,6 +1853,14 @@ void CoreSession::dispatch_committed_sentence(
         int64_t prev_card_id = live->item_id;
         bool is_new_card = false;
         std::string assigned_spk = live->active_speaker_id;
+        const bool tracing = replay_tel_.active && replay_tel_.trace;
+        const bool check_split = config_.multi_speaker_enabled && decision.role == SpeakerRole::Other &&
+                                 live->active_card_has_sentences && !assigned_spk.empty();
+        const auto before = tracing ? assigned_spk : "";
+        std::optional<ClusterMatchProbe> probe;
+        // Read the pre-decision centroids even when the production quality gate skips classification.
+        if (tracing && check_split && !analysis.embedding.empty())
+            probe = clusterer_.classify_embedding(analysis.embedding);
         const bool allow_centroid = (cs.end_sec - cs.start_sec) <= 12.0;
 
         if (decision.role == SpeakerRole::Other) {
@@ -1916,6 +1950,35 @@ void CoreSession::dispatch_committed_sentence(
             if (!merged_held) flushed_prev_held = flush_held_sentence_locked();
         }
 
+        auto trace_sentence = [&](int64_t record) {
+            if (!tracing) return;
+            const char* reason = !check_split ? "no_split_check" :
+                analysis.embedding.empty() ? "no_embedding" :
+                analysis.low_quality && is_new_card ? "short_known_speaker" :
+                analysis.low_quality ? "low_quality" :
+                analysis.clean_sec < 0.65f ? "short" : is_new_card ? "split" :
+                !probe || !probe->cluster_count ? "no_cluster" :
+                probe->speaker_id == before ? "same_speaker" : "similarity_or_margin";
+            const auto start = live->file_start + static_cast<int64_t>(slice_start);
+            std::ostringstream row;
+            row << std::boolalpha << std::setprecision(9)
+                << "{\"event\":\"sentence\",\"wallMs\":" << now_ms - replay_tel_.origin_wall_ms
+                << ",\"segmentId\":" << live->segment_id << ",\"recordId\":" << record
+                << ",\"startSample\":" << start << ",\"endSample\":" << start + static_cast<int64_t>(slice_size)
+                << ",\"wholeSegment\":" << precomputed_analysis.has_value() << ",\"merged\":" << merged_held
+                << ",\"cleanSamples\":" << (analysis.clean_samples < 0 ? "null" : std::to_string(analysis.clean_samples))
+                << ",\"qualityThresholdSamples\":14400,\"lowQuality\":" << analysis.low_quality
+                << ",\"beforeSpeaker\":" << json_opt_str(before) << ",\"commitSpeaker\":" << json_opt_str(assigned_spk)
+                << ",\"reason\":" << json_str(reason);
+            row << ",\"overlapRatio\":" << analysis.overlap_ratio;
+            if (probe && analysis.clean_sec < 0.65f) row << ",\"shadowProbe\":true";
+            if (probe) row << ",\"bestSim\":" << probe->best_sim << ",\"margin\":" << probe->margin
+                           << ",\"candidateSpeaker\":" << json_opt_str(probe->speaker_id)
+                           << ",\"clusterCount\":" << probe->cluster_count;
+            else row << ",\"bestSim\":null,\"margin\":null,\"candidateSpeaker\":null,\"clusterCount\":null";
+            replay_tel_.events.push_back({row.str(), record});
+        };
+        if (merged_held) trace_sentence(live->item_id);
         if (!merged_held) {
             CommitSentenceParams cp;
             cp.card_id = live->item_id; cp.is_new_card = is_new_card; cp.prev_card_id = prev_card_id;
@@ -1929,6 +1992,7 @@ void CoreSession::dispatch_committed_sentence(
             cp.is_final_turn_end = is_final_turn_end; cp.now_ms = now_ms;
 
             const auto res = assembler_.commit_sentence_to_card(cp);
+            trace_sentence(res.record_id);
             subs_changed = subs_changed || res.subtitles_changed;
             const bool unclosed = SentenceCommitter::is_tail_syntactically_incomplete(cs.text) || cause == "maxLength";
 
@@ -1974,6 +2038,7 @@ void CoreSession::enqueue_translation(const Utterance& utt) {
         if (releasing_ || !owns_record_locked(utt.run_epoch, utt.record_serial)) return;
         if (!translator_ && core_init_in_flight_) { deferred_mt_queue_.push_back(utt); return; }
         ++mt_in_flight_;
+        lab_queue_locked("mtEnqueue", 0, utt.record_id, mt_in_flight_);
         ++active_scheduler_tasks_;
     }
     scheduler_->submit(InferenceScheduler::Lane::Translate, InferenceScheduler::Priority::Normal, "CoreTranslate",
@@ -1992,11 +2057,14 @@ void CoreSession::enqueue_translation(const Utterance& utt) {
 }
 
 void CoreSession::process_translation_utterance(const Utterance& utt) {
+    int delay = 0;
     std::shared_ptr<TranslatorEngine> mt_ref;
     {
         std::lock_guard<std::mutex> lk(state_mu_);
         if (!owns_record_locked(utt.run_epoch, utt.record_serial)) return;
         mt_ref = translator_;
+        if (replay_tel_.active) delay = replay_tel_.mt_delay;
+        lab_queue_locked("mtStart", 0, utt.record_id, mt_in_flight_);
     }
     auto fail_mt = [&]() {
         bool changed = false;
@@ -2014,6 +2082,7 @@ void CoreSession::process_translation_utterance(const Utterance& utt) {
 
     const int64_t t0 = now_epoch_ms();
     std::string accum;
+    if (delay) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
     const auto res = mt_ref->translate(HyMtPromptBuilder::build_direct_prompt(clean_src, utt.target_lang_code), 0.0f, 192,
         [this, &accum, &utt](const std::string& piece) {
             accum += piece;
@@ -2079,6 +2148,7 @@ void CoreSession::on_translation_chunk_for_tts(const TranslationChunk& chunk, co
             if (!text.empty() && (!def || !def->load(std::memory_order_acquire))) {
                 tts_queue_.push_back({utt.run_epoch, utt.record_serial, utt.capture_serial, utt.playback_serial,
                                       chunk.record_id, now_epoch_ms(), std::move(text), lang, std::move(def)});
+                lab_queue_locked("ttsEnqueue", 0, chunk.record_id, tts_queue_.size());
                 kick_tts = wake_audio = true;
             }
         };
@@ -2297,11 +2367,14 @@ bool CoreSession::synthesize_clause_into_stream(
     const std::string& speaker_key, float speed, bool manual, int64_t expected_serial,
     int64_t item_id, int64_t enqueued_at_ms, int inter_clause_pause_ms, const ManualRequest& request
 ) {
+    int delay = 0;
     const std::string clean = utf8::trim(text);
     if (clean.empty() || !KokoroTtsEngine::is_supported_lang(lang_code)) return false;
     {
         std::lock_guard<std::mutex> lk(state_mu_);
         if (releasing_ || playback_serial_ != expected_serial) return false;
+        if (!manual && replay_tel_.active) delay = replay_tel_.tts_delay;
+        lab_queue_locked("ttsStart", 0, item_id, tts_queue_.size());
     }
     auto tts_ref = ensure_kokoro_loaded(request);
     if (!tts_ref || !tts_ref->is_ready()) {
@@ -2357,6 +2430,7 @@ bool CoreSession::synthesize_clause_into_stream(
     };
 
     tts_synth_in_flight_.store(true, std::memory_order_release);
+    if (delay) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
     const auto kres = tts_ref->synthesize_stream(clean, lang_code, speaker_key, std::max(0.7f, std::min(1.6f, speed)), push_cb, &tts_cancel_flag_);
     finish_synthesis(request, kres, got_audio);
     const double aud_sec = kres.num_samples > 0 ? static_cast<double>(kres.num_samples) / sr : 0.0;
@@ -2627,6 +2701,14 @@ bool CoreSession::is_paused() const { std::lock_guard<std::mutex> lk(state_mu_);
 
 // ---- Built-in Offline Replay Driver & JSON Serializers ----
 
+void CoreSession::lab_queue_locked(const char* event, int segment, int64_t record, size_t depth) {
+    if (!replay_tel_.active || !replay_tel_.trace) return;
+    std::ostringstream row;
+    row << "{\"event\":" << json_str(event) << ",\"wallMs\":" << now_epoch_ms() - replay_tel_.origin_wall_ms
+        << ",\"segmentId\":" << segment << ",\"recordId\":" << record << ",\"depth\":" << depth;
+    replay_tel_.events.push_back({row.str()});
+}
+
 ReplayRunResult CoreSession::run_replay_file(
     const std::string& file_path, const std::string& file_name, const std::string& target_lang_code,
     bool real_time_pacing, bool enable_tts
@@ -2646,6 +2728,16 @@ ReplayRunResult CoreSession::run_replay_file(
     wait_for_inference_idle();
     if (enable_tts) (void)ensure_kokoro_loaded();
 
+    const char* flag = std::getenv("OI_LAB_TRACE");
+    const bool trace = flag && std::string(flag) == "1";
+    auto delay_ms = [trace](const char* key, int maximum = 5000) {
+        const char* value = trace ? std::getenv(key) : nullptr;
+        if (!value || !*value) return 0;
+        char* end = nullptr;
+        const long ms = std::strtol(value, &end, 10);
+        return *end || ms < 0 || ms > maximum ? 0 : static_cast<int>(ms);
+    };
+    const int jitter = real_time_pacing ? delay_ms("OI_LAB_JITTER_MS", 39) : 0;
     std::string prev_target;
     bool prev_muted = false;
     {
@@ -2657,6 +2749,10 @@ ReplayRunResult CoreSession::run_replay_file(
         ++run_epoch_; ++capture_serial_; ++record_serial_;
         running_ = replay_mode_ = true; paused_ = false;
         replay_tel_ = ReplayTelemetry{};
+        replay_tel_.trace = trace;
+        replay_tel_.asr_delay = delay_ms("OI_LAB_ASR_MS");
+        replay_tel_.mt_delay = delay_ms("OI_LAB_MT_MS");
+        replay_tel_.tts_delay = delay_ms("OI_LAB_TTS_MS");
         replay_tel_.active = true; replay_tel_.tts_enabled = enable_tts;
     }
     { std::lock_guard<std::mutex> vlk(vad_mu_); vad_.reset(); }
@@ -2674,8 +2770,17 @@ ReplayRunResult CoreSession::run_replay_file(
         const size_t n = std::min(kFrame, total - off);
         for (size_t i = 0; i < n; ++i) fbuf[i] = (off + i < samples.size()) ? samples[off + i] : 0.0f;
         if (real_time_pacing && fi > 0) {
-            const auto tp = origin_steady + std::chrono::milliseconds(static_cast<int64_t>(fi) * 40);
+            const auto tp = origin_steady + std::chrono::milliseconds(static_cast<int64_t>(fi) * 40 + (fi % 2 ? jitter : 0));
             if (tp > std::chrono::steady_clock::now()) std::this_thread::sleep_until(tp);
+        }
+        if (trace) {
+            std::lock_guard<std::mutex> lk(state_mu_);
+            replay_tel_.frame_end = static_cast<int64_t>(off + n);
+            std::ostringstream row;
+            row << "{\"event\":\"frame\",\"wallMs\":" << now_epoch_ms() - origin_wall
+                << ",\"segmentId\":" << active_streaming_seg_id_ << ",\"startSample\":" << off
+                << ",\"endSample\":" << off + n << ",\"fileSamples\":" << samples.size();
+            replay_tel_.events.push_back({row.str()});
         }
         push_audio(fbuf.data(), n);
     }
@@ -2845,7 +2950,20 @@ std::string CoreSession::build_replay_metrics_json(
        << ",\"schedMaxWaitMs\":" << sched_st.max_queue_wait_ms
        << ",\"batteryStartSoc\":-1,\"batteryEndSoc\":-1,\"batteryTempStartC\":-1,\"batteryTempEndC\":-1,\"thermalStartLevel\":-1,\"thermalEndLevel\":-1}"
        << ",\"turns\":" << turns_ss.str() << ",\"speakers\":" << serialize_speakers_json(speakers)
-       << ",\"subtitles\":" << sub_ss.str() << "}";
+       << ",\"subtitles\":" << sub_ss.str();
+    if (tel.trace) {
+        ss << ",\"labTrace\":[";
+        bool first = true;
+        for (const auto& event : tel.events) {
+            if (!first) ss << ",";
+            first = false;
+            ss << event.json_prefix;
+            if (event.card_id >= 0) ss << ",\"finalSpeaker\":" << json_opt_str(card_spk[event.card_id]);
+            ss << "}";
+        }
+        ss << "]";
+    }
+    ss << "}";
     return ss.str();
 }
 

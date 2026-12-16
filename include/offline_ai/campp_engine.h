@@ -14,6 +14,7 @@ namespace offline_ai {
 
 struct SpeakerExtractResult {
     std::vector<float> embedding;
+    int64_t clean_samples = -1;
     double clean_duration_sec = 0.0;
     bool low_quality = false;
     int64_t latency_ms = 0;

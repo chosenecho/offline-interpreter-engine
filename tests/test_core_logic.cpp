@@ -335,6 +335,28 @@ void test_campp_sliding_window_and_sentence_split() {
     assert(!SpeakerSwitchAnalyzer::should_split_sentence_card(true, clusterer, "A", long_a));
     SpeakerAnalysis long_b{1, {0, 1, 0, 0}, std::nullopt, 2.0f, 0.0f, false, 10};
     assert(SpeakerSwitchAnalyzer::should_split_sentence_card(true, clusterer, "A", long_b));
+    // A short turn may return to a known voice but never bootstrap one.
+    short_b.low_quality = true;
+    short_b.clean_sec = 0.78f;
+    assert(!SpeakerSwitchAnalyzer::should_split_sentence_card(true, clusterer, "A", short_b));
+    clusterer.assign_other_speaker(2, short_b.embedding, 2.0f, 0.0f, false, true);
+    assert(SpeakerSwitchAnalyzer::should_split_sentence_card(true, clusterer, "A", short_b));
+    assert(!SpeakerSwitchAnalyzer::should_split_sentence_card(false, clusterer, "A", short_b));
+    assert(!SpeakerSwitchAnalyzer::should_split_sentence_card(true, clusterer, "B", short_b));
+    const auto known = clusterer.assign_other_speaker(3, short_b.embedding, 0.78f, 0.0f, true, true);
+    assert(known.speaker_id == "B" && known.revisions.empty());
+    for (int ms : {400, 650, 749, 750, 780, 850, 899, 900}) {
+        for (float sim : {0.55f, 0.659f, 0.66f, 0.78f}) {
+            for (float margin : {0.1f, 0.249f, 0.25f, 0.58f}) {
+                for (float overlap : {0.0f, 0.2f, 0.4f}) {
+                    const bool expect = ms >= 750 && ms < 900 && sim >= 0.66f &&
+                                        margin >= 0.25f && overlap < 0.2f;
+                    assert(SpeakerSwitchAnalyzer::split_from_probe(
+                        {"B", sim, margin, 2}, "A", ms / 1000.f, true, overlap) == expect);
+                }
+            }
+        }
+    }
     std::cout << "[PASS] test_campp_sliding_window_and_sentence_split\n";
 }
 
