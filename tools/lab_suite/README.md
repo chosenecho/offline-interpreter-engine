@@ -11,8 +11,11 @@ python -B tools/lab_suite/worker.py --html
 默认只提交一次已部署的 CPU 套件，打印作业号，等待并取回到 out/lab_suite/results/作业号。执行期间避免启动游戏，必要时用 pc stop 作业号。连接中断后用同一作业号恢复。只在本地复核已有结果时使用 --verify。
 
 ~~~powershell
-python -B tools/lab_suite/worker.py --fetch 20261216-125038-49b730
-python -B tools/lab_suite/worker.py --html --verify out/lab_suite/results/20261216-125038-49b730
+$id = Read-Host '输入已有作业号'
+# 中断后继续等待并取回
+python -B tools/lab_suite/worker.py --fetch $id
+# 已取回时直接本地复核
+python -B tools/lab_suite/worker.py --html --verify "out/lab_suite/results/$id"
 ~~~
 
 --html 会在本次作业目录中生成或更新 index.html，内嵌两份报告和两段原始合成音频。质量门槛未通过也可生成，省略此参数则只复核数据。

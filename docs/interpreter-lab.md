@@ -6,8 +6,6 @@
 
 常规质量门槛仍为 900 毫秒。对有效语音达到 750 毫秒、未满 900 毫秒的低质量短句，只在至少两名已知说话人中匹配到另一人、相似度不低于 0.66、领先不低于 0.25、报告的重叠比例小于 0.20 时切换。该分支沿用低质量标记，不新增或更新声纹。追踪原因为 `short_known_speaker`。重叠比例未提供时沿用引擎默认值 0，不能据此判定现场无人插话。
 
-下文原始错分记录用于对照。验证修复后的双人工作台使用 `python -B tools/lab_ui/test_ui.py 路径/index.html --fixed`。
-
 ## 运行与复核
 
 从引擎仓库根目录运行。首次使用先按[算力机准备](../tools/lab_worker/README.md)部署依赖、模型、样本和探针。套件复用已部署版本。源码或探针有更新时，先运行 `python -B tools/lab_worker/deploy.py`，用 `pc state 作业号` 确认编译成功。
@@ -21,7 +19,8 @@ python -B tools/lab_suite/worker.py --html
 游戏优先。确认空闲再提交，运行中需要让出机器时用 `pc stop 作业号` 停止自己的任务。脚本会等待并取回结果，打开 `out/lab_suite/results/作业号/index.html` 查看报告、回听原始样本。连接中断后可用 `--fetch 作业号` 恢复。已有结果可在本地重新评分和生成页面，无需重新推理。
 
 ```powershell
-python -B tools/lab_suite/worker.py --html --verify out/lab_suite/results/20261216-125038-49b730
+$job = Read-Host '输入已有作业号'
+python -B tools/lab_suite/worker.py --html --verify "out/lab_suite/results/$job"
 ```
 
 ## 怎样判断是否通过
@@ -30,32 +29,21 @@ python -B tools/lab_suite/worker.py --html --verify out/lab_suite/results/202612
 2. 再看 `summary.json` 的 `passed`。证据复核成功后，PASS 退出 0，FAIL 退出 1。各组 `report.json` 中的 `runs[].regressions` 列出超限项。默认要求词错误率（WER）、说话人错词、未完整翻译句数和提示词泄漏均为零。压力场景和相对基线的延迟回归也计入总结果。
 3. 用相同输入、预设、TTS 和投送方式比较。实时延迟从参考句尾算到覆盖该句的译文全部完成。漏词或未译完的句子记为 `null`，不参与分位数，须同时查看未完成句数。快放和虚拟队列不能代表用户等待时间。
 
-## 2026-12-16 实测
+## 核对双人短句
 
-[CPU 套件](../tools/lab_suite/README.md)作业 `20261216-125038-49b730` **质量门禁失败**。以下为原速 BALANCED 结果，双人样本仅六句，P95 即最大值。
+在工作台选择双人 `base`，过滤到 `sentence`，检查第三次提交。参考第 26–29 词 “That is great news.” 属于 A，预期换人位置为 11、25、40、54、67。检查 `beforeSpeaker`、`commitSpeaker`、`finalSpeaker`，区分提交时判断与后续回填。词错误率为零也可能归错人。
 
-| 输入 | WER | 说话人错词 / 对齐词 | 译文完成 P50 / P95（毫秒） |
-| --- | ---: | ---: | ---: |
-| 单人 | 0 | 0 / 65 | 3825 / 6752 |
-| 双人首轮 | 0 | 4 / 81 | 5963 / 6667 |
-| 双人复跑 | 0 | 4 / 81 | 5989 / 6695 |
+用 `cleanSamples / 16` 得到有效语音毫秒数。查看 `bestSim`、`margin` 和 `reason`。标记为 `shadowProbe` 的分数只供旁路分析。六档隔离重算不会把局部改判传播到后续聚类，修改规则后需重新跑完整实时套件。
 
-双人第 26–29 词 “That is great news” 识别正确，仍归给上一位说话人 B。首轮 `02_two_speaker_dialog/base/metrics.json` 中的 `labTrace[345]` 显示，有效语音 12,480 个采样点（780 毫秒），低于 14,400 点（900 毫秒）门槛，触发 `low_quality`，没有候选说话人分数。FAST 和 LONG 也错这四词。
+## 按任务查工具
 
-另一个失败项来自 `backlog`，模拟每次翻译额外耗时 3 秒后，P50 和 P95 均超限。
+| 任务 | 入口 |
+| --- | --- |
+| 初始化算力机、部署源码或重建基线 | [工作节点](../tools/lab_worker/README.md) |
+| 创建实验计划、变换音频、注入延迟和重算换人 | [运行器](../tools/lab/README.md) |
+| 批量执行、断线恢复、复核报告 | [回归套件](../tools/lab_suite/README.md) |
+| 查看时间轴、加载多份报告和验证离线页面 | [可视化工作台](../tools/lab_ui/README.md) |
+| 对照相同输入下的 CPU 与 GPU 翻译请求 | [GPU 对照](../tools/lab_gpu/README.md) |
+| 在 HarmonyOS 实机回放合成文件并比较两端 | [真机校准](../tools/lab_device/README.md) |
 
-### 换人阈值复核
-
-旧作业 `20261216-125038-49b730` 的 `isolate.json` 只测了 800、850、900、1000 毫秒四档，均高于片段有效时长。旧事件缺少分类证据，无法判断降到 780 毫秒时会怎样。
-
-新作业 `20261216-125921-832656` 这里只分析已完成的双人首轮 `base`。`out/lab-integration/shadow.json` 的 `labTrace[345]` 记录了旁路分类（`shadowProbe=true`）。候选说话人为 A，相似度 `bestSim=0.781201363`，分数差距 `margin=0.58546865`。旁路只记录证据，实际 900 毫秒门槛下仍保留 B。
-
-`out/lab-integration/decision.json` 用同一事件重放六档门槛。**750、780 毫秒会切换说话人，800、850、900、1000 毫秒均不切换**。这个结论只适用于固定候选和分数的单次判断。隔离重放不更新后续说话人簇，仍需用新门槛跑完整推理，检查四词归属及其他片段有无误切。操作见[文件回放实验](../tools/lab/README.md)。
-
-## 其他验收证据
-
-- [语音合成](../tools/lab_worker/README.md)作业 `20261216-124702-ab6549` 中，单人和双人分别合成 5 和 7 个片段，合成字符数分别为 139/139、169/169。文件回放无法验证手机扬声器或耳机播放。
-- [GPU 翻译对照](../tools/lab_gpu/README.md)作业 `20261216-124955-86b03e` 用独立 llama-server 将 11 句参考文本各译三次。预热后 CPU 和 ROCm 请求总耗时分别为 21.65 秒和 3.92 秒，约 5.53 倍，33 对译文中 27 对逐字一致。该倍率仅适用于翻译请求，不能推算整条同传链路的提速或译文质量。
-- [手机对照](../tools/lab_device/README.md)使用 `out/lab_device/trace-all.json` 中的历史 HAP 记录。两份双人 BALANCED、关闭 TTS 的记录也错第 26–29 词。旧记录没有内部追踪事件，无法确认原因相同。本轮未连接手机，当前版本仍需真机复测。
-
-报告含字幕、音频或本地路径，请保留在本地，不要提交到仓库。
+报告可能包含音频、字幕和本地路径，原件留在受控环境。GPU 单模块结果不代表整条同传链路，主机结果也不能代替[移动端验收](validation.md)。

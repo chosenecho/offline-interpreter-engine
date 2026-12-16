@@ -15,11 +15,16 @@ python tools/lab_worker/deploy.py --replay
 
 ## 空目录初始化
 
+下例从相邻的耳边译应用仓库读取锁定提交。目录布局不同时调整锁文件路径。工作节点上已安装的 baseline 保持初始化时的版本，更新应用锁文件不会自动更新它。
+
 需要本机 WSL 的干净、浅克隆、detached HEAD 的 llama.cpp 缓存及 Linux x86_64 CPU 版 libonnxruntime.so 1.22.1。只对新的独立目录执行。模型缓存和示例的准备方法见仓库 README。
 
 ~~~powershell
 New-Item -ItemType Directory -Force out/lab_worker
-git archive --format=tar -o out/lab_worker/oi-baseline.tar c8a513f23ad14897f1a28ba51554966190438dd7
+$revision = (Get-Content ../offline-interpreter/engine.lock.json -Raw | ConvertFrom-Json).revision
+if ($revision -notmatch '^[0-9a-f]{40}$') { throw 'Invalid engine revision' }
+git archive --format=tar -o out/lab_worker/oi-baseline.tar $revision
+if ($LASTEXITCODE) { throw 'Pinned engine commit unavailable' }
 wsl -e bash -ec 'dest="$PWD/out/lab_worker"; cd ~/.cache/offline-interpreter-alpha; tar -chf "$dest/oi-deps.tar" llama/.git/objects llama/.git/HEAD llama/.git/shallow llama/.git/refs runtime/libonnxruntime.so'
 scp out/lab_worker/oi-deps.tar out/lab_worker/oi-baseline.tar pc-gpu:D:/Compute/work/
 pc run 'set -e; mkdir /opt/interpreter-lab; cd /opt/interpreter-lab; mkdir baseline; tar -xf /mnt/d/Compute/work/oi-deps.tar; git -C llama init; git -C llama checkout --detach 0a59041a37667478c8dd35f5b37ed264455372ef; tar -xf /mnt/d/Compute/work/oi-baseline.tar -C baseline; cmake -S baseline -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_CPP_DIR=/opt/interpreter-lab/llama -DOFFLINE_AI_BUILD_TESTS=ON -DOFFLINE_AI_BUILD_CLI=ON; cmake --build build --parallel 6 --target interpreter_probe'

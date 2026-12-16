@@ -2,7 +2,7 @@
 
 # offline-interpreter-engine
 
-[中文](README.zh-CN.md) · [Release notes and roadmap](CHANGELOG.md) · [C API](include/offline_interpreter.h) · [Integration guide](docs/mobile.md) · [Test results](docs/validation.md)
+[中文](README.zh-CN.md) · [Release notes and roadmap](CHANGELOG.md) · [C API](include/offline_interpreter.h) · [Integration guide](docs/mobile.md) · [Validation](docs/validation.md) · [Replay lab](docs/interpreter-lab.md)
 
 Stream English or Mandarin speech into bilingual subtitles and optional translated audio on HarmonyOS and Android. Recognition, speaker attribution, translation and synthesis run on the device once you supply the model files.
 
