@@ -281,4 +281,4 @@ python3 tools/score_speaker.py out/fixtures/02_two_speaker_dialog.ref.json \
 1. 先单次播放至结束，再快速连续点击整条、分句、试听。检查旧请求为 replaced，新请求可完成。反向切换再测一次。
 2. 播放中点击停止，检查 user_stop。再次播放应可完成。
 3. 播放时断开耳机，检查输出中断与无意外外放。无私密输出时再播放，检查 no_private_route。重新连接后重试。
-4. 用 `hdc shell "hilog -T OiManual -z 100"` 按请求编号核对 result 和 error。每次操作只结算一次，迟到的诊断事件不应覆盖新状态。用 [API 结果表](api.md#harmonyos-手动播放结果) 对照。
+4. 用 `hdc shell "hilog -T OiManual -z 100"` 按请求编号核对 result 和 error。每次操作只结算一次，迟到的诊断事件不应覆盖新状态。用 [API 结果表](../DESIGN.md#harmonyos-手动播放结果) 对照。

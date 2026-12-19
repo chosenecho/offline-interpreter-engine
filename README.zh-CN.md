@@ -2,7 +2,7 @@
 
 # offline-interpreter-engine
 
-[English](README.md) · [版本说明与路线图](CHANGELOG.md#中文概览) · [接口约定](docs/api.md) · [移动端构建](docs/mobile.md) · [测试与验收](docs/validation.md) · [同传实验室](docs/interpreter-lab.md)
+[English](README.md) · [版本说明与路线图](CHANGELOG.md#中文概览) · [架构与接入设计](DESIGN.md) · [移动端构建](docs/mobile.md) · [测试与验收](docs/validation.md) · [同传实验室](docs/interpreter-lab.md)
 
 在 HarmonyOS 和 Android 上进行中英双向听译。应用可实时显示双语字幕，也可播放译音。模型准备好后，识别、说话人区分、翻译和合成都在设备上运行。
 
@@ -15,7 +15,7 @@
 | 想先验证什么 | 从这里开始 |
 | --- | --- |
 | 不接手机、不准备模型，先跑通核心逻辑 | 在 Linux 或 WSL 中执行下方三条命令 |
-| 已有自己的采集或音频文件 | 参考 [C++ 示例](examples/pcm.cpp)和[会话约定](docs/api.md) |
+| 已有自己的采集或音频文件 | 参考 [C++ 示例](examples/pcm.cpp)和[会话约定](DESIGN.md#会话与回调) |
 | 让 SDK 管理麦克风和播放 | 参考 [Android AAR 示例](android/sample)或[鸿蒙 HAR 示例](harmony/sample) |
 | 用一段录音生成译文 | [构建回放程序](README.md#build-a-replay-client)，再[准备模型](models/README.md) |
 

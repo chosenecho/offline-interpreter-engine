@@ -40,9 +40,15 @@ These are proposed priorities. Dates and API stability are open.
 | v0.3.0 | Measured mobile performance | 测量并优化首音延迟、内存和耗电 |
 | v1.0.0 | Stable integration contract | 稳定 API、兼容性约定和升级指南 |
 
+### Unreleased source changes / 未发布源码变更
+
+- `ab4ca45` · Android 自适应 ARM64 AAR 根据设备指令能力选择 KleidiAI，保留通用回退。
+- `befffe1` · 修正已知说话人的短句归属，引入合成回放实验室与跨端回归工具。
+- `4e4a91e` 至 `b4cae29` · 更新接入、设备验收和预览包说明。SDK 版本未变。
+- 将会话约定并入[架构与接入设计](DESIGN.md)，合并[实验操作手册](docs/interpreter-lab.md)。
+
 <details>
 <summary>Development history / 内部构建记录</summary>
-
 
 ### Local revision 12
 

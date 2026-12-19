@@ -2,7 +2,7 @@
 
 # offline-interpreter-engine
 
-[中文](README.zh-CN.md) · [Release notes and roadmap](CHANGELOG.md) · [C API](include/offline_interpreter.h) · [Integration guide](docs/mobile.md) · [Validation](docs/validation.md) · [Replay lab](docs/interpreter-lab.md)
+[中文](README.zh-CN.md) · [Architecture](DESIGN.md) · [Release notes and roadmap](CHANGELOG.md) · [C API](include/offline_interpreter.h) · [Integration guide](docs/mobile.md) · [Validation](docs/validation.md) · [Replay lab](docs/interpreter-lab.md)
 
 Stream English or Mandarin speech into bilingual subtitles and optional translated audio on HarmonyOS and Android. Recognition, speaker attribution, translation and synthesis run on the device once you supply the model files.
 
@@ -15,7 +15,7 @@ For a complete HarmonyOS consumer, see [Offline Interpreter](https://github.com/
 | What you want to try | Start here |
 | --- | --- |
 | Compile the core without models or a phone | Run the three commands below on Linux or WSL |
-| Feed audio from your own recorder | Follow the [C++ example](examples/pcm.cpp) and [session contract](docs/api.md) |
+| Feed audio from your own recorder | Follow the [C++ example](examples/pcm.cpp) and [session contract](DESIGN.md#会话与回调) |
 | Use microphone capture and playback | Build the [Android AAR sample](android/sample) or [HarmonyOS HAR sample](harmony/sample) |
 | Translate a recording | [Build the replay client](#build-a-replay-client), then [prepare the models](models/README.md) |
 
@@ -89,7 +89,7 @@ The CLI accepts PCM or WAV and paces input by default. Use `--fast` for function
 
 - [Build and package the SDKs](docs/mobile.md) with the NDK or DevEco SDK.
 - [Android example](android/sample) consumes an AAR. [HarmonyOS example](harmony/sample) consumes a HAR. Each exposes microphone, subtitles-only and external PCM modes.
-- [API contract](docs/api.md) covers lifecycle, callbacks, buffering and failure handling.
+- [API contract](DESIGN.md#会话与回调) covers lifecycle, callbacks, buffering and failure handling.
 
 The app supplies local files, permission prompts, foreground operation and storage policies. Model loading may create optimized graph caches next to the source files. Never transfer optimized caches between devices. Treat transcripts, logs and voiceprints as private.
 
