@@ -105,6 +105,13 @@ void test_speaker_clusterer_fast_gating_and_ahc_merge() {
     assert(tracker_ahc.speaker_count() == 1);
 
     // Ghost speaker C guard when k=2 (best=0.55 vs sec=0.35, margin 0.20 >= 0.15)
+    SpeakerClusterer dialogue;
+    assert(dialogue.assign_other_speaker(1, emb_a, 1.25f, 0, false).speaker_id == "A");
+    assert(dialogue.assign_other_speaker(2, emb_b, 0.95f, 0, false).speaker_id == "B");
+    assert(dialogue.assign_other_speaker(3, emb_a, 1.0f, 0, false).speaker_id == "A");
+    assert(dialogue.assign_other_speaker(4, emb_c, 1.0f, 0, false).speaker_id.empty());
+    assert(dialogue.speaker_count() == 2);
+
     SpeakerClusterer ghost_guard(6, 1.4f, 0.56f, 0.45f);
     ghost_guard.assign_other_speaker(1, {1, 0, 0, 0}, 2.5f, 0, false);
     ghost_guard.assign_other_speaker(2, {0, 1, 0, 0}, 2.5f, 0, false);
@@ -249,6 +256,44 @@ void test_vad_endpoint_and_pcm_wav_decode() {
     ep.accept_endpoint_frame(voice.data(), voice.size(), false);
     const auto tail = ep.drain_pause_tail();
     assert(tail.size() >= 6400);
+    ep.accept_endpoint_frame(voice.data(), voice.size(), false);
+    assert(ep.drain_pause_tail(true).size() == voice.size());
+    assert(ep.drain_pause_tail(true).empty());
+
+    // A late partial must never consume the portion VAD can rewind.
+    static_assert(VadEndpoint::kMaxPreviewSamples == 25200 * 16);
+    VadEndpoint rewind;
+    std::vector<float> frame(640, 0.2f);
+    for (size_t pos = 0; pos < VadEndpoint::kMaxEndpointSamples; pos += frame.size()) {
+        const auto tick = rewind.accept_endpoint_frame(frame.data(), frame.size(), false);
+        if (pos + frame.size() == VadEndpoint::kMaxEndpointSamples) {
+            assert(tick.ended && !tick.remainder_start.empty());
+            assert(tick.end_audio.size() >= VadEndpoint::kMaxPreviewSamples);
+            assert(tick.end_audio.size() + tick.remainder_start.size() == VadEndpoint::kMaxEndpointSamples);
+        }
+        if (pos + frame.size() == VadEndpoint::kMaxPreviewSamples)
+            std::fill(frame.begin(), frame.end(), 0.03f);
+    }
+
+    // A long monologue must reach ASR in bounded, lossless pieces even
+    // if no intermediate hypothesis is stable enough to allow a soft reset.
+    for (const auto* name : {"FAST", "BALANCED", "LONG"}) {
+        VadEndpoint continuous;
+        const auto preset = VadPresetConfig::from_id(name);
+        continuous.set_preset(preset);
+        assert(preset.max_speech_sec * 16000 == VadEndpoint::kMaxEndpointSamples);
+        size_t delivered = 0;
+        for (int i = 0; i < 200; ++i) {
+            const auto tick = continuous.accept_endpoint_frame(voice.data(), voice.size(), false);
+            if (tick.ended) {
+                assert(tick.end_cause == "maxLength");
+                assert(tick.end_audio.size() <= Qwen3AsrEngine::kMaxStreamPcmSamples);
+                delivered += tick.end_audio.size();
+            }
+        }
+        assert(delivered > 0);
+        assert(delivered + continuous.drain_pause_tail().size() == 200 * voice.size());
+    }
 
     // 3. 28s streaming endpoint trailing pause valley split avoids mid-speech chop
     {
@@ -360,7 +405,38 @@ void test_campp_sliding_window_and_sentence_split() {
     std::cout << "[PASS] test_campp_sliding_window_and_sentence_split\n";
 }
 
+void test_question_voice_sample() {
+    // 500 ms question, 200 ms gap, 500 ms reply. Never edit the ASR input.
+    std::vector<float> audio(19200, 0.05f);
+    std::fill(audio.begin() + 8000, audio.begin() + 11200, 0.0f);
+    const auto original = audio;
+    assert(short_question_voice_samples_16k(audio.data(), audio.size(), 0.0028f) == 8000);
+    assert(audio == original);
+    // A shorter pause, trailing silence or a quiet lead-in must not cut the sample.
+    assert(short_question_voice_samples_16k(audio.data(), 11200, 0.0028f) == 11200);
+    audio[8000] = 0.25f;
+    assert(short_question_voice_samples_16k(audio.data(), audio.size(), 0.0028f) == audio.size());
+    std::fill(audio.begin(), audio.begin() + 11200, 0.0f);
+    assert(short_question_voice_samples_16k(audio.data(), audio.size(), 0.0028f) == audio.size());
+}
+
 void test_partial_hop_after_reset() {
+    // A minimum inside continuous speech must not become a reset boundary.
+    std::vector<float> speech(16000, 0.05f);
+    std::fill(speech.begin() + 7680, speech.begin() + 8320, 0.0001f);
+    const auto cut = find_lowest_energy_valley(speech.data(), speech.size(), 6400, 9600, 640, 320);
+    assert(cut == 8000);
+    assert(!quiet_reset_boundary_16k(speech.data(), speech.size(), cut, cut, 0.0028f));
+    std::fill(speech.begin() + 7040, speech.begin() + 8960, 0.0003f);
+    assert(quiet_reset_boundary_16k(speech.data(), speech.size(), cut, cut, 0.0028f));
+    // A real pause after a new word must not move the boundary past it.
+    assert(!quiet_reset_boundary_16k(speech.data(), speech.size(), 6400, cut, 0.0028f));
+    assert(quiet_reset_boundary_16k(speech.data(), speech.size(), 7040, cut, 0.0028f));
+    speech[7040] = 0.25f;
+    assert(!quiet_reset_boundary_16k(speech.data(), speech.size(), cut, cut, 0.0028f));
+    assert(!quiet_reset_boundary_16k(speech.data(), speech.size(), cut, 0, 0.0028f));
+    assert(!quiet_reset_boundary_16k(speech.data(), speech.size(), cut, speech.size(), 0.0028f));
+
     using offline_ai::detail::aligned_partial_hop;
     // 2.91, 3.07 and 3.15 seconds of carried PCM in the two-speaker replay.
     assert(aligned_partial_hop(0, 2910 * 16, false) == 1090 * 16);
@@ -380,6 +456,50 @@ void test_partial_hop_after_reset() {
             const auto hop = aligned_partial_hop(0, n, false);
             assert(hop >= 16000 && hop <= 32000 && hop <= aligned);
         }
+    }
+}
+
+void test_keep_real_replies() {
+    for (const auto& reply : {"No.", "No. I said yes.", "No. No. I said yes.", "No, I didn't."}) {
+        SentenceCommitter c;
+        c.rebase_after_soft_reset(10, "Did you say no?");
+        assert(c.extract_live_preview_tail(reply) == reply);
+        assert(!c.flush_final(reply, 12).committed.empty());
+    }
+    SentenceCommitter zh;
+    zh.rebase_after_soft_reset(10, u8"你说的是对？");
+    assert(zh.flush_final(u8"对。", 12).committed.size() == 1);
+
+    // A real continuation is already visible before the audio window rolls.
+    // An echoed fragment only appears at the start of the new window.
+    const auto reset = [](const std::string& sentence, const std::string& tail,
+                          const std::string& replay, const std::string& expected) {
+        SentenceCommitter c;
+        c.on_partial(sentence + " " + tail, 9);
+        const auto update = c.on_partial(sentence + " " + tail + " more", 10);
+        assert(update.committed.size() == 1);
+        c.rebase_after_soft_reset(update.committed.front().end_sec, update.committed.front().text);
+        assert(c.extract_live_preview_tail(replay) == expected);
+        const auto result = c.flush_final(replay, 5);
+        assert(result.committed.size() == 1 && result.committed.front().text == expected);
+    };
+    reset("I find it outrageous.", "Frankly, all", "Outrageous, frankly, all against the law.",
+          "frankly, all against the law.");
+    reset("It was meant for China.", "I heard you", "For China, I heard you speak.",
+          "I heard you speak.");
+    reset("In the event that he does not.", "In the event that he is",
+          "In the event that he does not appear.", "In the event that he does not appear.");
+
+    const std::string question = "Did you receive the advice from your lawyer?";
+    const std::string answer = "My lawyer gave me that advice.";
+    for (const std::string& revised : {"Did you receive advice from your lawyer?",
+                                      "Did you really receive the advice from your lawyer?",
+                                      "Did you receive the advice from your lawyer?"}) {
+        SentenceCommitter c;
+        c.on_partial(question + " My lawyer.", 3);
+        assert(c.on_partial(question + " " + answer, 4.2).committed.size() == 1);
+        const auto result = c.flush_final(revised + " " + answer, 7);
+        assert(result.committed.size() == 1 && result.committed.front().text == answer);
     }
 }
 
@@ -1302,7 +1422,7 @@ void test_slow_speech_continuity_and_pipelined_tts_primitives() {
         assert(ended);
     }
 
-    // 3. Synchronized SoftReset + VadEndpoint::consume_committed_prefix prevents 28s/42s maxLength cuts
+    // 3. Synchronized SoftReset + VadEndpoint::consume_committed_prefix prevents maxLength cuts
     //    across 60 seconds of continuous non-stop monologue!
     {
         VadEndpoint ep;
@@ -1411,6 +1531,37 @@ void test_slow_speech_continuity_and_pipelined_tts_primitives() {
         const auto uc = sc_corr.on_partial(corr + " today", 13.5);
         assert(uc.committed.empty());
 
+        // Separate question and reply before computing sentence speaker embeddings.
+        SentenceCommitter turns(402);
+        const auto qa = turns.flush_final("Is that correct? My lawyer gave me that advice.", 4.0);
+        assert(qa.committed.size() == 2);
+        assert(qa.committed.front().text == "Is that correct?");
+        assert(qa.committed.back().text == "My lawyer gave me that advice.");
+        // Closing an in-flight stream can return the whole transcript again.
+        // Keep the complete reply exactly once after an already committed question.
+        SentenceCommitter late(408);
+        const std::string question = "Did you receive the advice from your lawyer?";
+        const std::string answer = "My lawyer gave me that advice, ma'am.";
+        late.on_partial(question + " My lawyer.", 3.0);
+        const auto pending = late.on_partial(question + " " + answer, 4.2);
+        assert(pending.committed.size() == 1 && pending.committed.front().text == question);
+        const auto final_reply = late.flush_final(question + " " + answer + " Let us move on to the next item.", 7.0);
+        assert(final_reply.committed.size() == 2);
+        assert(final_reply.committed.front().text == answer);
+        assert(final_reply.committed.back().text == "Let us move on to the next item.");
+        // A VAD endpoint closes an unfinished turn without punctuation.
+        SentenceCommitter interrupted(403);
+        const auto fragment = interrupted.flush_final("And so at this point", 2.4);
+        assert(fragment.committed.size() == 1);
+        assert(fragment.committed.front().text == "And so at this point");
+        SentenceCommitter short_reply(405);
+        const auto reply = short_reply.flush_final("Do you agree? No. Why?", 2.5);
+        assert(reply.committed.size() == 3);
+        SentenceCommitter number(407);
+        assert(number.flush_final("Please check the invoice No. 12 before sending it.", 3.0).committed.size() == 1);
+        SentenceCommitter zh_turns(406);
+        assert(zh_turns.flush_final(u8"同意吗？同意。", 2.5).committed.size() == 2);
+
         //    (c) flush_final coalesces short adjacent fragments into one cohesive sentence
         SentenceCommitter sc_fin(403);
         const auto uf = sc_fin.flush_final(
@@ -1465,6 +1616,104 @@ struct ManualSink : AudioOutputAdapter {
 // runs after the state change but before cancellation or ASR scheduling.
 namespace offline_ai {
 struct CoreSessionPlaybackTest {
+    static void keep_unidentified_reply_separate() {
+        CoreSession session;
+        session.running_ = true;
+        session.config_.target_lang_code = "zh";
+        auto live = std::make_shared<CoreSession::LiveUtteranceState>();
+        live->run_epoch = session.run_epoch_;
+        live->record_serial = session.record_serial_;
+        live->item_id = session.assembler_.allocate_record_id();
+        const SpeakerAnalysis known{1, {1, 0}, std::nullopt, 2.0f, 0, false};
+        const SpeakerAnalysis reply{1, {0, 1}, std::nullopt, 0.7f, 0, true};
+        auto say = [&](int idx, const std::string& text, const SpeakerAnalysis& a) {
+            std::vector<float> pcm(16000, 0.15f);
+            std::fill_n(pcm.begin(), 4800, 0.f);
+            session.dispatch_committed_sentence(live, {1, idx, text, idx * 2., idx * 2. + 2.},
+                pcm, 0, pcm.size(), "en", LanguageBasis::Model, 0, "", false, "silence", a);
+            session.wait_for_all_tasks_idle();
+        };
+        say(0, "Did you attend?", known);
+        say(1, "No.", reply);
+        say(2, "Thank you.", known);
+        const auto& cards = session.assembler_.subtitles();
+        assert(cards.size() == 3);
+        assert(cards[0].speaker_id == "A" && cards[2].speaker_id == "A");
+        assert(cards[1].speaker_id.empty() && cards[1].sentences.front().speaker_id.empty());
+        session.running_ = false;
+    }
+
+    static void finish_with_full_queue() {
+        for (int frames : {1, 10}) {
+            CoreSession s;
+            s.start_mic("eof");
+            const std::vector<float> sound(640, .1f), quiet(640, 0.f);
+            // With no ASR worker, six completed utterances remain queued.
+            for (int i = 0; i < 6; ++i) {
+                for (int j = 0; j < 20; ++j) s.push_audio(sound.data(), sound.size());
+                for (int j = 0; j < 150 && s.active_utt_; ++j) s.push_audio(quiet.data(), quiet.size());
+            }
+            assert(s.segment_queue_.size() == 6);
+            for (int i = 0; i < frames; ++i) s.push_audio(sound.data(), sound.size());
+            s.finish_input();
+            assert(s.segment_queue_.size() == (frames == 1 ? 6u : 7u));
+            int id = 1;
+            for (const auto& item : s.segment_queue_) {
+                assert(item.segment && item.segment->segment_id == id++);
+            }
+            s.stop();
+        }
+    }
+
+    static void mixed_language_routing() {
+        for (bool manual : {false, true}) {
+            CoreSession s;
+            s.start_mic("dialogue");
+            s.config_.target_lang_code = "zh";
+            s.core_init_in_flight_ = true;  // inspect MT requests before any model runs
+            auto live = std::make_shared<CoreSession::LiveUtteranceState>();
+            live->run_epoch = s.run_epoch_;
+            live->record_serial = s.record_serial_;
+            live->item_id = s.assembler_.allocate_record_id();
+            live->locked_lang = manual ? "zh" : "auto";
+            const auto parts = live->committer.flush_final(u8"你准备好了吗？Yes, I am ready.", 5);
+            assert(parts.committed.size() == 2);
+            for (const auto& line : parts.committed)
+                s.dispatch_committed_sentence(live, line, {}, 0, 0, "zh",
+                    manual ? LanguageBasis::Manual : LanguageBasis::Model, 0, "", false, "silence");
+            const auto cards = s.current_subtitles();
+            assert(cards.size() == 2 && cards.front().role == SpeakerRole::Self);
+            assert(s.deferred_mt_queue_.size() == (manual ? 0u : 1u));
+            if (!manual) {
+                assert(cards.back().role == SpeakerRole::Other && cards.back().detected_lang == "en");
+                assert(s.deferred_mt_queue_.front().source_lang == "en");
+                assert(s.deferred_mt_queue_.front().text == "Yes, I am ready.");
+            }
+            s.core_init_in_flight_ = false;
+            s.stop();
+        }
+    }
+
+    static void finish_without_silence() {
+        CoreSession session;
+        session.running_ = true;
+        const std::vector<float> frame(640, 0.2f);
+        for (int i = 0; i < 25; ++i) session.push_audio(frame.data(), frame.size());
+        assert(session.active_utt_);
+        const auto capture = session.capture_serial_;
+        session.finish_input();
+        session.finish_input();
+        // Without an ASR worker we can inspect exactly what was enqueued.
+        assert(!session.active_utt_ && session.capture_serial_ == capture);
+        assert(session.segment_queue_.size() == 1);
+        const auto& last = session.segment_queue_.front();
+        assert(last.segment && last.segment->cause == "finish");
+        assert(last.segment->samples.size() == 25 * frame.size());
+        assert(last.live && last.live->ended);
+        session.segment_queue_.clear();
+        session.running_ = false;
+    }
+
     template<class Predicate>
     static void await(Predicate ready) {
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -1578,6 +1827,10 @@ static void test_manual_results() {
         CoreSessionPlaybackTest::synthesis(*cause, false, false);
         CoreSessionPlaybackTest::synthesis(*cause, true, true);
     }
+    CoreSessionPlaybackTest::keep_unidentified_reply_separate();
+    CoreSessionPlaybackTest::finish_without_silence();
+    CoreSessionPlaybackTest::finish_with_full_queue();
+    CoreSessionPlaybackTest::mixed_language_routing();
     CoreSessionPlaybackTest::partial_timing();
     CoreSessionPlaybackTest::delayed_speech();
     CoreSessionPlaybackTest::invalid_calls();
@@ -1664,8 +1917,10 @@ int main() {
     test_text_lid_clause_splitter_and_normalizer();
     test_vad_endpoint_and_pcm_wav_decode();
     test_campp_sliding_window_and_sentence_split();
+    test_question_voice_sample();
     test_partial_hop_after_reset();
     test_sentence_committer_guards_and_soft_reset();
+    test_keep_real_replies();
     test_transcript_assembler_hold_live_and_sentences();
     test_core_session_state_undo_and_json();
     test_speech_tempo();

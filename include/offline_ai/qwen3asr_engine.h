@@ -32,6 +32,7 @@ struct Qwen3StreamStepStats {
 // Qwen3-ASR-0.6B hybrid engine: Whisper 128-bin Mel -> NPU OMC / ORT INT8 AudioEncoder -> llama.cpp Qwen3-0.6B.
 class Qwen3AsrEngine {
 public:
+    static constexpr size_t kMaxStreamPcmSamples = 30 * 16000;
     static constexpr int kEncoderWindowFrames = 800;
     static constexpr int kStreamEncoderWindowFrames = 200;
 

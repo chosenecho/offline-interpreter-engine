@@ -67,6 +67,8 @@ if(ENABLE_LLAMA_CPP)
 endif()
 
 if(OFFLINE_AI_BUILD_CLI)
+    add_executable(simulate_pcm tools/simulate_pcm.cpp)
+    target_link_libraries(simulate_pcm PRIVATE offline_ai_core)
     add_executable(interpreter_probe tools/interpreter_probe.cpp)
     target_link_libraries(interpreter_probe PRIVATE offline_ai_core)
     add_executable(pcm_example examples/pcm.cpp)

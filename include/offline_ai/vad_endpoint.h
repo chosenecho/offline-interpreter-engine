@@ -38,7 +38,11 @@ struct EndpointTickResult {
 class VadEndpoint {
 public:
     static constexpr int kSampleRate = 16000;
-    static constexpr size_t kMaxEndpointSamples = 672000;  // 42.0s (emergency safety fuse; SoftReset trims ring_ cleanly)
+    static constexpr size_t kMaxEndpointSamples = 28 * kSampleRate;  // Leave headroom below the 30 s ASR window.
+    // A max-length endpoint can move back into this interval. Only the
+    // final pass knows which side of the split owns these samples.
+    static constexpr size_t kTrailingSearchSamples = 2800 * kSampleRate / 1000;
+    static constexpr size_t kMaxPreviewSamples = kMaxEndpointSamples - kTrailingSearchSamples;
     static constexpr float kWatchdogMinSpeechSec = 0.10f;
     static constexpr float kWatchdogMinSilenceSec = 0.12f;
 
@@ -67,7 +71,7 @@ public:
     // Synchronize ring_ with streaming SoftReset: drop already-committed prefix without resetting
     // in_speech_ / silence_samples_ or breaking monotonic window_generation_.
     bool consume_committed_prefix(int64_t expected_win_ver, size_t shed_samples);
-    std::vector<float> drain_pause_tail();
+    std::vector<float> drain_pause_tail(bool end_of_input = false);
     void reset();
 
     static int find_trailing_pause_valley(const std::vector<float>& full, size_t min_speech_samples);

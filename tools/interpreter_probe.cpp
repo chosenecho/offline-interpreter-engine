@@ -8,7 +8,7 @@
 namespace {
 int usage(int code) {
     std::cerr << "interpreter_probe --models DIR --input FILE.pcm|FILE.wav "
-                 "[--target zh|en] [--preset FAST|BALANCED|LONG] [--fast] [--tts] [--expect-silence] [--output FILE.json]\n";
+                 "[--target zh|en] [--preset FAST|BALANCED|LONG] [--tts] [--expect-silence] [--output FILE.json]\n";
     return code;
 }
 
@@ -22,12 +22,11 @@ bool readable(const std::string& path) {
 
 int main(int argc, char** argv) {
     std::string root, input, output, target = "zh", preset = "BALANCED";
-    bool realtime = true, tts = false, silence = false;
+    bool tts = false, silence = false;
     for (int i = 1; i < argc; ++i) {
         const std::string key(argv[i]);
         if (key == "--help") return usage(0);
         if (key == "--tts") tts = true;
-        else if (key == "--fast") realtime = false;
         else if (key == "--expect-silence") silence = true;
         else if (i + 1 == argc || std::string(argv[i+1]).rfind("--", 0) == 0) return usage(2);
         else if (key == "--models") root = argv[++i];
@@ -61,7 +60,7 @@ int main(int argc, char** argv) {
     if (tts && !session.init_tts_model(speech).tts_ready) return 3;
 
     const auto name = input.substr(input.find_last_of("/\\") + 1);
-    const auto replay = session.run_replay_file(input, name, target, realtime, tts);
+    const auto replay = session.run_replay_file(input, name, target, true, tts);
     if (!replay.ok) {
         std::cerr << replay.error_message << '\n';
         return 4;

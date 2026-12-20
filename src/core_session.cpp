@@ -23,6 +23,8 @@ namespace offline_ai {
 namespace {
 
 constexpr int kSampleRate = 16000;
+static_assert(VadEndpoint::kMaxEndpointSamples + 640 <= Qwen3AsrEngine::kMaxStreamPcmSamples,
+              "VAD must close before a complete PCM frame can overflow the ASR window");
 constexpr size_t kMaxSegmentQueue = 6;
 constexpr size_t kFirstStreamHopSamples = 32000;        // 2.0s (exact 200-frame block 0)
 constexpr size_t kConfirmStreamHopSamples = 16000;      // 1.0s
@@ -30,7 +32,6 @@ constexpr size_t kWarmConfirmStreamHopSamples = 24000;  // 1.5s
 constexpr int64_t kAudioLevelEmitIntervalMs = 100;
 constexpr int64_t kPreviewUpsertThrottleMs = 120;
 constexpr size_t kSoftResetMinCarrySamples = 2400;      // 150ms
-constexpr size_t kMaxLivePartialPushedSamples = 656000; // 41.0s
 constexpr int64_t kUnclosedTailHoldMs = 1100;
 constexpr int64_t kUnclosedTailActiveHoldMs = 4500;
 constexpr float kSilenceDeltaPeakRms = 0.0028f;
@@ -116,23 +117,6 @@ T percentile_val(const std::vector<T>& sorted_asc, double ratio) {
     const int idx = std::min<int>(static_cast<int>(sorted_asc.size()) - 1,
         std::max<int>(0, static_cast<int>(std::ceil(static_cast<double>(sorted_asc.size()) * ratio)) - 1));
     return sorted_asc[static_cast<size_t>(idx)];
-}
-
-std::string strip_leading_duplicate_word(const std::string& committed_trim, const std::string& tail_clean) {
-    if (committed_trim.empty() || tail_clean.empty()) return tail_clean;
-    int end = static_cast<int>(committed_trim.size()) - 1;
-    while (end >= 0 && !std::isalnum(static_cast<unsigned char>(committed_trim[static_cast<size_t>(end)]))) --end;
-    if (end < 0) return tail_clean;
-    int start = end;
-    while (start > 0 && std::isalnum(static_cast<unsigned char>(committed_trim[static_cast<size_t>(start - 1)]))) --start;
-    const std::string last_w = utf8::ascii_tolower(committed_trim.substr(static_cast<size_t>(start), static_cast<size_t>(end - start + 1)));
-
-    size_t le = 0;
-    while (le < tail_clean.size() && std::isalnum(static_cast<unsigned char>(tail_clean[le]))) ++le;
-    if (le == 0 || le >= tail_clean.size() || utf8::ascii_tolower(tail_clean.substr(0, le)) != last_w) return tail_clean;
-    size_t after = le;
-    while (after < tail_clean.size() && std::strchr(".,!?;: \t\n\r", tail_clean[after]) != nullptr) ++after;
-    return after == le ? tail_clean : utf8::trim(tail_clean.substr(after));
 }
 
 struct ActiveTaskGuard {
@@ -248,7 +232,6 @@ bool CoreSession::finish_or_discard_live_locked(const LiveUtteranceState& live) 
 void CoreSession::reset_active_stream_locked(bool finalize_live_card, bool* subs_changed) {
     segment_queue_.clear();
     active_streaming_seg_id_ = 0;
-    probe_owner_ = 0;
     if (active_utt_) {
         active_utt_->ended = true;
         active_utt_->pending_pcm.clear();
@@ -320,7 +303,7 @@ void CoreSession::wait_for_all_tasks_idle() {
     std::unique_lock<std::mutex> lk(state_mu_);
     idle_cv_.wait(lk, [&]() {
         return active_scheduler_tasks_ == 0 && manual_tts_in_flight_ == 0 && !live_partial_in_flight_ &&
-               !processing_in_flight_ && segment_queue_.empty() && probe_in_flight_ == 0 &&
+               !processing_in_flight_ && segment_queue_.empty() &&
                mt_in_flight_ == 0 && !tts_draining_;
     });
 }
@@ -554,7 +537,7 @@ bool CoreSession::unload_models_if_idle() {
         std::lock_guard<std::mutex> ilk(tts_init_mu_);
         std::lock_guard<std::mutex> lk(state_mu_);
         if (releasing_ || running_ || replay_mode_ || manual_tts_in_flight_ > 0 ||
-            live_partial_in_flight_ || processing_in_flight_ || probe_in_flight_ > 0 || mt_in_flight_ > 0) return false;
+            live_partial_in_flight_ || processing_in_flight_ || mt_in_flight_ > 0) return false;
         { std::lock_guard<std::mutex> vlk(vad_mu_); vad_.release_silero(); }
         asr_old = std::move(asr_); campp_old = std::move(campp_);
         mt_old = std::move(translator_); tts_old = std::move(kokoro_tts_);
@@ -744,7 +727,6 @@ bool CoreSession::set_paused(bool paused) {
             if (owns_record_locked(epoch, rec_serial)) {
                 const int ended_id = active_streaming_seg_id_ > 0 ? active_streaming_seg_id_ : segment_counter_++;
                 active_streaming_seg_id_ = 0;
-                probe_owner_ = 0;
                 std::optional<SpeechSegment> tail_seg;
                 if (!tail_pcm.empty()) {
                     const int64_t now = now_epoch_ms(), dur = samples_to_ms(tail_pcm.size());
@@ -753,8 +735,8 @@ bool CoreSession::set_paused(bool paused) {
                 }
                 auto live = active_utt_;
                 active_utt_.reset();
-                if (live) { live->ended = true; out = enqueue_final_item_locked({std::move(tail_seg), std::move(live), false}); }
-                else if (tail_seg) out = enqueue_final_item_locked({std::move(tail_seg), nullptr, false});
+                if (live) { live->ended = true; out = enqueue_final_item_locked({std::move(tail_seg), std::move(live)}); }
+                else if (tail_seg) out = enqueue_final_item_locked({std::move(tail_seg), nullptr});
             }
         }
         if (out.subtitles_changed) emit_subtitles_snapshot();
@@ -827,8 +809,36 @@ void CoreSession::wait_for_inference_idle() {
     std::unique_lock<std::mutex> lk(state_mu_);
     idle_cv_.wait(lk, [&]() {
         return !live_partial_in_flight_ && !processing_in_flight_ && segment_queue_.empty() &&
-               probe_in_flight_ == 0 && mt_in_flight_ == 0;
+               mt_in_flight_ == 0;
     });
+}
+
+// Called after the last external PCM frame. Preserve the capture serial for
+// translations and playback, and close the VAD window before waiting for idle.
+void CoreSession::finish_input() {
+    EnqueueFinalOutcome out;
+    {
+        std::lock_guard<std::mutex> lk(state_mu_);
+        if (!running_ || releasing_ || !active_utt_) return;
+        const int id = active_utt_->segment_id;
+        active_streaming_seg_id_ = 0;
+        std::vector<float> tail;
+        {
+            std::lock_guard<std::mutex> vlk(vad_mu_);
+            tail = vad_.drain_pause_tail(true);
+        }
+        std::optional<SpeechSegment> seg;
+        if (!tail.empty()) {
+            const auto end = now_epoch_ms();
+            const auto start = std::max<int64_t>(0, end - samples_to_ms(tail.size()));
+            seg = SpeechSegment{id, run_epoch_, record_serial_, capture_serial_, playback_serial_,
+                                start, end, std::move(tail), "finish", true, 0};
+        }
+        out = handle_utterance_end_locked(id, std::move(seg), false);
+    }
+    if (out.subtitles_changed) emit_subtitles_snapshot();
+    if (out.backpressure) emit_event("backpressure", "true");
+    kick_segments();
 }
 
 void CoreSession::flush_held_now() {
@@ -859,7 +869,7 @@ void CoreSession::push_audio(const float* pcm, size_t n_samples) {
     for (size_t i = 0; i < n_samples; i += 2) sum_sq += static_cast<double>(pcm[i]) * pcm[i];
     const float normalized = static_cast<float>(std::min(1.0, std::max(0.0, (std::sqrt((sum_sq * 2.0) / n_samples) - 0.004) * 9.5)));
 
-    bool emit_level = false, allow_probe = false;
+    bool emit_level = false;
     float level_val = 0.0f, extra_grace = 0.0f;
     int64_t epoch = 0, rec_serial = 0, capture = 0, playback_ser = 0;
     std::optional<Utterance> expired_sent;
@@ -879,7 +889,6 @@ void CoreSession::push_audio(const float* pcm, size_t n_samples) {
                 level_val = q;
             }
         }
-        allow_probe = (campp_ != nullptr && config_.multi_speaker_enabled && probe_owner_ == 0);
         if (held_sentence_) {
             const int64_t lim = (active_utt_ && !active_utt_->ended) ? kUnclosedTailActiveHoldMs : kUnclosedTailHoldMs;
             if (now_ms - held_sentence_->armed_at_ms >= lim) expired_sent = flush_held_sentence_locked();
@@ -902,17 +911,14 @@ void CoreSession::push_audio(const float* pcm, size_t n_samples) {
     if (expired_sent) enqueue_translation(*expired_sent);
 
     EndpointTickResult tick;
-    int64_t win_ver = 0, win_head = 0;
+    int64_t win_ver = 0;
     {
         std::lock_guard<std::mutex> vlk(vad_mu_);
-        tick = vad_.accept_endpoint_frame(pcm, n_samples, allow_probe, extra_grace);
+        tick = vad_.accept_endpoint_frame(pcm, n_samples, /*allow_probe=*/false, extra_grace);
         win_ver = vad_.window_version();
-        win_head = vad_.window_head();
     }
 
-    bool kick_partial = false, kick_seg = false, do_probe = false, subs_changed = false, backpressure_on = false;
-    int probe_seg_id = 0;
-    std::vector<float> probe_audio;
+    bool kick_partial = false, kick_seg = false, subs_changed = false, backpressure_on = false;
     std::shared_ptr<Qwen3AsrEngine> stale_asr;
     int64_t stale_stream_id = 0;
     {
@@ -930,7 +936,6 @@ void CoreSession::push_audio(const float* pcm, size_t n_samples) {
                 kick_partial = true;
             }
             if (tick.ended) {
-                probe_owner_ = 0;
                 const int ended_id = active_streaming_seg_id_ > 0 ? active_streaming_seg_id_ : segment_counter_++;
                 active_streaming_seg_id_ = 0;
                 int64_t prev_comm_end = 0;
@@ -967,10 +972,6 @@ void CoreSession::push_audio(const float* pcm, size_t n_samples) {
                         if (rewound && !prev_comm_txt.empty()) active_utt_->committer.seed_boundary_echo(prev_comm_txt);
                     }
                 }
-            } else if (!tick.probe_audio.empty() && probe_owner_ == 0 && active_streaming_seg_id_ > 0) {
-                const bool skip = active_utt_ && (active_utt_->committer.committed_count() > 0 ||
-                    (static_cast<double>(tick.probe_audio.size()) / kSampleRate) - active_utt_->last_commit_audio_sec < 6.0);
-                if (!skip) { do_probe = true; probe_seg_id = active_streaming_seg_id_; probe_audio = std::move(tick.probe_audio); }
             }
         }
     }
@@ -979,7 +980,6 @@ void CoreSession::push_audio(const float* pcm, size_t n_samples) {
     if (backpressure_on) emit_event("backpressure", "true");
     if (kick_seg) kick_segments();
     else if (kick_partial) maybe_kick_live_partial();
-    if (do_probe) kick_mid_stream_probe(probe_seg_id, epoch, rec_serial, capture, playback_ser, win_ver, win_head, std::move(probe_audio));
 }
 
 bool CoreSession::handle_utterance_start_locked(
@@ -1028,9 +1028,9 @@ CoreSession::EnqueueFinalOutcome CoreSession::handle_utterance_end_locked(int se
         active_utt_.reset();
         live->ended = true;
         live->had_valley_split = had_valley_split;
-        return enqueue_final_item_locked({std::move(seg), std::move(live), false});
+        return enqueue_final_item_locked({std::move(seg), std::move(live)});
     }
-    return seg ? enqueue_final_item_locked({std::move(seg), nullptr, false}) : EnqueueFinalOutcome{};
+    return seg ? enqueue_final_item_locked({std::move(seg), nullptr}) : EnqueueFinalOutcome{};
 }
 
 CoreSession::EnqueueFinalOutcome CoreSession::enqueue_final_item_locked(PendingFinalItem item) {
@@ -1039,17 +1039,30 @@ CoreSession::EnqueueFinalOutcome CoreSession::enqueue_final_item_locked(PendingF
     const int64_t rec = item.segment ? item.segment->record_serial : (item.live ? item.live->record_serial : -1);
     if (!owns_record_locked(epoch, rec)) return out;
 
+    // A sub-minimum tail usually has no ASR state at all. If a step is
+    // still running, leave its cleanup on the serialized ASR lane.
+    if (!item.segment && !live_partial_in_flight_ && (!item.live || item.live->native_stream_id <= 0)) {
+        if (item.live) out.subtitles_changed = finish_or_discard_live_locked(*item.live);
+        return out;
+    }
     const bool is_pause = item.segment && item.segment->pause_tail;
-    if (segment_queue_.size() >= kMaxSegmentQueue) {
+    // An empty cleanup or the one final EOF item must not displace speech.
+    if (item.segment && item.segment->cause != "finish" && segment_queue_.size() >= kMaxSegmentQueue) {
         int replace = -1;
         for (size_t i = 0; i < segment_queue_.size(); ++i) {
             if (!segment_queue_[i].segment || !segment_queue_[i].segment->pause_tail) { replace = static_cast<int>(i); break; }
         }
         if (replace >= 0) {
             auto evicted = std::move(segment_queue_[static_cast<size_t>(replace)]);
+            log_info("CoreSession", "Final queue full: evicted segment=%d samples=%zu",
+                     evicted.segment ? evicted.segment->segment_id : -1,
+                     evicted.segment ? evicted.segment->samples.size() : size_t{0});
             segment_queue_.erase(segment_queue_.begin() + replace);
             if (evicted.live) out.subtitles_changed = out.subtitles_changed || finish_or_discard_live_locked(*evicted.live);
         } else if (!is_pause) {
+            log_info("CoreSession", "Final queue full: rejected segment=%d samples=%zu",
+                     item.segment ? item.segment->segment_id : -1,
+                     item.segment ? item.segment->samples.size() : size_t{0});
             if (item.live) out.subtitles_changed = out.subtitles_changed || finish_or_discard_live_locked(*item.live);
             out.backpressure = segment_queue_.size() >= 3;
             return out;
@@ -1098,10 +1111,10 @@ void CoreSession::maybe_kick_live_partial() {
     std::shared_ptr<LiveUtteranceState> live;
     {
         std::lock_guard<std::mutex> lk(state_mu_);
-        if (releasing_ || !active_utt_ || active_utt_->ended || live_partial_in_flight_ || processing_in_flight_ ||
+        if (releasing_ || !active_utt_ || active_utt_->ended || active_utt_->stream_failed || live_partial_in_flight_ || processing_in_flight_ ||
             !segment_queue_.empty() || !asr_ || is_thermal_hot_locked() ||
             !owns_record_locked(active_utt_->run_epoch, active_utt_->record_serial) ||
-            active_utt_->pushed_samples >= kMaxLivePartialPushedSamples) return;
+            active_utt_->preview_reaches_rewind_region()) return;
         const size_t new_pending = active_utt_->pending_pcm.size() > active_utt_->pending_carry_samples
             ? (active_utt_->pending_pcm.size() - active_utt_->pending_carry_samples) : 0;
         // Do not miss the first quiet gap while waiting for speech audio.
@@ -1178,97 +1191,6 @@ void CoreSession::kick_segments() {
         });
 }
 
-void CoreSession::kick_mid_stream_probe(
-    int seg_id, int64_t epoch, int64_t rec_serial, int64_t capture, int64_t playback_ser,
-    int64_t win_ver, int64_t win_head, std::vector<float> probe_audio
-) {
-    int64_t ticket = 0;
-    std::shared_ptr<CamppEngine> campp_ref;
-    SpeakerClusterer clusterer_copy;
-    bool multi_spk = false;
-    {
-        std::lock_guard<std::mutex> lk(state_mu_);
-        if (releasing_ || !campp_ || !config_.multi_speaker_enabled || probe_owner_ != 0) return;
-        ticket = probe_owner_ = ++next_probe_id_;
-        ++probe_in_flight_;
-        ++active_scheduler_tasks_;
-        campp_ref = campp_;
-        clusterer_copy = clusterer_;
-        multi_spk = config_.multi_speaker_enabled;
-    }
-
-    scheduler_->submit(InferenceScheduler::Lane::Npu, InferenceScheduler::Priority::Normal, "CoreMidProbe",
-        [this, seg_id, epoch, rec_serial, capture, playback_ser, win_ver, win_head, ticket, multi_spk,
-         clusterer_copy = std::move(clusterer_copy), campp_ref, probe_audio = std::move(probe_audio)](
-            const InferenceScheduler::TaskContext& ctx) mutable {
-            ActiveTaskGuard tg{state_mu_, active_scheduler_tasks_, idle_cv_};
-            size_t cut_sample = 0;
-            if (!ctx.cancelled) {
-                auto ext = [&](const float* p, size_t n) -> SpeakerExtractOut {
-                    const auto r = campp_ref->extract_masked(p, n, nullptr, 0, 270, kSampleRate);
-                    return {r.embedding, static_cast<float>(r.clean_duration_sec), r.low_quality, r.error.empty() && !r.embedding.empty()};
-                };
-                cut_sample = SpeakerSwitchAnalyzer::probe_mid_stream_speaker_switch(multi_spk, clusterer_copy, probe_audio.data(), probe_audio.size(), ext);
-            }
-
-            bool kick_seg = false, subs_changed = false, backpressure_on = false;
-            std::shared_ptr<Qwen3AsrEngine> stale_asr;
-            int64_t stale_stream_id = 0;
-            if (!ctx.cancelled && cut_sample > 0 && cut_sample < probe_audio.size()) {
-                std::lock_guard<std::mutex> lk(state_mu_);
-                const bool committed = active_utt_ && active_utt_->segment_id == seg_id && active_utt_->committer.committed_count() > 0;
-                if (!releasing_ && !committed && owns_record_locked(epoch, rec_serial) &&
-                    capture_serial_ == capture && probe_owner_ == ticket && active_streaming_seg_id_ == seg_id) {
-                    const float cut_rms = SpeakerSwitchAnalyzer::window_rms(probe_audio.data(), probe_audio.size(), cut_sample, 800);
-                    const size_t ov = (cut_rms >= 0.015f && cut_sample > 24000) ? 5600u : 0u;
-                    std::vector<float> remain;
-                    bool vad_same = false;
-                    int64_t new_vad_ver = win_ver;
-                    {
-                        std::lock_guard<std::mutex> vlk(vad_mu_);
-                        if (vad_.window_version() == win_ver && vad_.window_head() == win_head) {
-                            vad_.consume_prefix(cut_sample - ov);
-                            remain = vad_.peek_ring_copy();
-                            new_vad_ver = vad_.window_version();
-                            vad_same = true;
-                        }
-                    }
-                    if (vad_same) {
-                        const int64_t rem_ms = samples_to_ms(remain.size() > ov ? remain.size() - ov : 0);
-                        const int64_t end_ms = std::max<int64_t>(0, now_epoch_ms() - rem_ms);
-                        const int64_t dur_ms = samples_to_ms(cut_sample);
-                        SpeechSegment first{seg_id, epoch, rec_serial, capture, playback_ser,
-                                            std::max<int64_t>(0, end_ms - dur_ms), end_ms,
-                                            std::vector<float>(probe_audio.begin(), probe_audio.begin() + static_cast<ptrdiff_t>(cut_sample)),
-                                            "speakerSwitch", false, 0};
-                        active_streaming_seg_id_ = 0;
-                        const auto eo = handle_utterance_end_locked(seg_id, std::move(first), true);
-                        subs_changed = eo.subtitles_changed;
-                        backpressure_on = eo.backpressure;
-                        kick_seg = true;
-                        if (!remain.empty()) {
-                            const int next_id = segment_counter_++;
-                            active_streaming_seg_id_ = next_id;
-                            if (handle_utterance_start_locked(next_id, epoch, rec_serial, capture, playback_ser, remain,
-                                                              &stale_asr, &stale_stream_id, ov, end_ms)) subs_changed = true;
-                            if (active_utt_) active_utt_->vad_window_ver = new_vad_ver;
-                        }
-                    }
-                }
-            }
-            if (stale_asr && stale_stream_id > 0) schedule_asr_stream_reset(stale_asr, stale_stream_id, "AsrResetStale");
-            if (subs_changed) emit_subtitles_snapshot();
-            if (backpressure_on) emit_event("backpressure", "true");
-            {
-                std::lock_guard<std::mutex> lk(state_mu_);
-                if (probe_owner_ == ticket) probe_owner_ = 0;
-                --probe_in_flight_;
-                idle_cv_.notify_all();
-            }
-            if (kick_seg) kick_segments();
-        });
-}
-
 LanguageBasis CoreSession::resolve_lang_basis(const std::string& lang, const std::string& locked_lang, bool from_model) {
     if (locked_lang != "auto" && !locked_lang.empty()) return LanguageBasis::Manual;
     if (from_model) return LanguageBasis::Model;
@@ -1328,6 +1250,9 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
     {
         std::lock_guard<std::mutex> lk(state_mu_);
         if (live->ended || !owns_record_locked(epoch, rec_serial)) return;
+        // Frames can arrive while the ASR task waits. Keep the entire
+        // pending delta for finalization if VAD may rewind into it.
+        if (live->preview_reaches_rewind_region()) return;
         delta = std::move(live->pending_pcm);
         live->pending_pcm.clear();
         carry_samples = live->pending_carry_samples;
@@ -1358,6 +1283,9 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
     bool emit_tail_ui = false;
     {
         std::lock_guard<std::mutex> lk(state_mu_);
+        // A failed step may have consumed only part of the delta. Finalize
+        // from the bounded VAD buffer, even if EOF arrived during inference.
+        live->stream_failed = step.skipped_busy || !step.error.empty();
         if (live->ended || !owns_record_locked(epoch, rec_serial)) return;
         if (replay_tel_.active) {
             const int64_t wall = now_epoch_ms();
@@ -1376,7 +1304,7 @@ void CoreSession::run_single_live_partial(std::shared_ptr<LiveUtteranceState> li
                 replay_tel_.last_partial_wall_by_item[live->segment_id] = wall;
             }
         }
-        if (step.skipped_busy || !step.error.empty()) return;
+        if (live->stream_failed) return;
 
         ++live->steps_completed;
         live->last_partial_cost_ms = asr_ms;
@@ -1463,6 +1391,12 @@ void CoreSession::maybe_soft_reset_stream(const std::shared_ptr<LiveUtteranceSta
         const size_t rfb = fb > pb ? std::min(live->audio_pcm.size(), fb - pb) : 0;
         const size_t rel_cut = (rmax > rmin && rmax - rmin >= 640 && rmax <= live->audio_pcm.size())
             ? find_lowest_energy_valley(live->audio_pcm.data(), live->audio_pcm.size(), rmin, rmax, 640, 320) : rfb;
+        // Punctuation timing may shift when a partial is revised. The
+        // lowest-energy frame in the search interval need not be silence.
+        // Wait for the next commit instead of cutting into the next sentence.
+        if (!live->last_live_tail.empty() &&
+            !quiet_reset_boundary_16k(live->audio_pcm.data(), live->audio_pcm.size(), rfb, rel_cut, kSilenceDeltaPeakRms))
+            return;
         new_base_sample = pb + rel_cut;
         if (old_end <= new_base_sample) return;
         const size_t carry = old_end - new_base_sample;
@@ -1591,43 +1525,9 @@ void CoreSession::process_final_item(PendingFinalItem item) {
     SpeechSegment seg = std::move(*item.segment);
     std::shared_ptr<Qwen3AsrEngine> asr_ref;
     std::shared_ptr<CamppEngine> campp_ref;
-    bool multi_spk = false;
-    SpeakerClusterer clusterer_copy;
-    {
-        std::lock_guard<std::mutex> lk(state_mu_);
-        if (!owns_record_locked(seg.run_epoch, seg.record_serial)) return;
-        asr_ref = asr_; campp_ref = campp_; multi_spk = config_.multi_speaker_enabled; clusterer_copy = clusterer_;
-    }
-
-    const bool had_mid = (live && live->committer.committed_count() > 0);
-    if (!had_mid && !item.split_done && seg.cause != "speakerSwitch" && campp_ref && multi_spk) {
-        SpeakerSegmentSlice in{seg.segment_id, seg.start_ms, seg.end_ms, seg.samples, seg.cause, seg.pause_tail, 0};
-        auto turns = SpeakerSwitchAnalyzer::split_by_speaker_change(multi_spk, clusterer_copy, in,
-            [&](const float* p, size_t n) { return run_campp_extract(p, n); });
-        {
-            std::lock_guard<std::mutex> lk(state_mu_);
-            if (!owns_record_locked(seg.run_epoch, seg.record_serial)) return;
-            if (turns.size() > 1) {
-                if (live) live->had_valley_split = true;
-                int64_t next_end = (live ? live->file_start + static_cast<int64_t>(live->vad_shed_samples) : item.file_start)
-                    + static_cast<int64_t>(seg.samples.size());
-                for (int i = static_cast<int>(turns.size()) - 1; i >= 1; --i) {
-                    const auto& st = turns[static_cast<size_t>(i)];
-                    segment_queue_.push_front({SpeechSegment{st.segment_id, seg.run_epoch, seg.record_serial, seg.capture_serial,
-                        seg.playback_serial, st.start_ms, st.end_ms, st.samples, st.cause, st.pause_tail, st.overlap_prefix_samples}, nullptr, true,
-                        next_end - static_cast<int64_t>(st.samples.size())});
-                    next_end -= static_cast<int64_t>(st.samples.size() - st.overlap_prefix_samples);
-                    lab_queue_locked("enqueue", st.segment_id, 0, segment_queue_.size());
-                }
-            }
-        }
-        if (!turns.empty()) {
-            seg.segment_id = turns[0].segment_id; seg.start_ms = turns[0].start_ms; seg.end_ms = turns[0].end_ms;
-            seg.samples = std::move(turns[0].samples); seg.cause = turns[0].cause;
-            seg.pause_tail = turns[0].pause_tail; seg.overlap_prefix_samples = turns[0].overlap_prefix_samples;
-        }
-    }
-
+    // VAD owns the audio span. Speaker analysis labels sentences, never
+    // shortens the stream or invalidates a successful ASR step.
+    const bool had_mid = live && live->committer.committed_count() > 0;
     int64_t item_id = 0;
     std::string locked_lang, hotwords_csv;
     int hw_rev = 0;
@@ -1637,6 +1537,8 @@ void CoreSession::process_final_item(PendingFinalItem item) {
     {
         std::lock_guard<std::mutex> lk(state_mu_);
         if (!owns_record_locked(seg.run_epoch, seg.record_serial)) return;
+        asr_ref = asr_;
+        campp_ref = campp_;
         item_id = live ? live->item_id : assembler_.allocate_record_id();
         locked_lang = live ? live->locked_lang : config_.locked_source_lang;
         hotwords_csv = live ? live->hotwords_csv : config_.hotwords_csv;
@@ -1644,22 +1546,12 @@ void CoreSession::process_final_item(PendingFinalItem item) {
         total_streamed = live ? (live->stream_base_sample + live->pushed_samples) : 0;
         vad_shed = live ? live->vad_shed_samples : 0;
         if (replay_tel_.active) delay = replay_tel_.asr_delay;
-        can_finalize = live && live->native_stream_id > 0 && total_streamed <= (vad_shed + seg.samples.size()) && asr_ref;
+        can_finalize = live && !live->stream_failed && live->native_stream_id > 0 && total_streamed <= (vad_shed + seg.samples.size()) && asr_ref;
     }
     if (!can_finalize && live && live->native_stream_id > 0 && asr_ref) {
         asr_ref->stream_reset(live->native_stream_id);
         live->native_stream_id = 0;
     }
-
-    bool tail_only = false, skip_tail_asr = false;
-    std::vector<float> asr_pcm;
-    if (!can_finalize && had_mid && live && live->last_commit_audio_sec > 0.5) {
-        const size_t t_abs = static_cast<size_t>(std::floor(live->last_commit_audio_sec * kSampleRate));
-        const size_t t0 = t_abs > vad_shed ? (t_abs - vad_shed) : 0;
-        tail_only = true;
-        if (t0 + 1600 >= seg.samples.size()) skip_tail_asr = true;
-        else asr_pcm.assign(seg.samples.begin() + static_cast<ptrdiff_t>(t0), seg.samples.end());
-    } else asr_pcm = seg.samples;
 
     // Parallel whole-segment CAM++ on Lane::Npu
     std::future<SpeakerAnalysis> whole_fut;
@@ -1704,7 +1596,7 @@ void CoreSession::process_final_item(PendingFinalItem item) {
     LanguageBasis final_basis = locked_lang != "auto" ? LanguageBasis::Manual : LanguageBasis::Unknown;
     int64_t final_asr_ms = 0;
 
-    if (!skip_tail_asr && asr_ref) {
+    if (asr_ref) {
         const int64_t t0 = now_epoch_ms();
         if (delay) std::this_thread::sleep_for(std::chrono::milliseconds(delay));
         bool done_stream = false, accept_p = true;
@@ -1732,7 +1624,7 @@ void CoreSession::process_final_item(PendingFinalItem item) {
             final_asr_ms = now_epoch_ms() - t0;
             if (utf8::starts_with(step.error, "热词过长，请缩短热词后重试")) notice_msg = "热词过长，请缩短热词后重试";
             const std::string clean = utf8::trim(step.full_text);
-            if (!clean.empty() || !notice_msg.empty() || had_mid || seg.samples.size() < 3200) {
+            if (!clean.empty() || !notice_msg.empty() || (had_mid && step.error.empty()) || seg.samples.size() < 3200) {
                 done_stream = true;
                 final_text = clean;
                 std::tie(final_lang, final_basis) = resolve_asr_lang(step.language, clean, locked_lang);
@@ -1741,12 +1633,14 @@ void CoreSession::process_final_item(PendingFinalItem item) {
         if (!done_stream) {
             accept_p = true;
             std::string accum;
-            const auto res = asr_ref->recognize(asr_pcm.data(), asr_pcm.size(), locked_lang == "auto" ? "" : locked_lang, hotwords_csv,
+            // No usable stream. Recover from the retained VAD audio, not
+            // a word boundary estimated from the number of text tokens.
+            const auto res = asr_ref->recognize(seg.samples.data(), seg.samples.size(), locked_lang == "auto" ? "" : locked_lang, hotwords_csv,
                 [&](const std::string& piece) {
                     if (!accept_p || piece.empty()) return;
                     accum += piece;
                     const std::string clean = utf8::trim(accum);
-                    if (!clean.empty()) emit_live_preview_tail(live, item_id, seg.run_epoch, seg.record_serial, clean, def_lang, !tail_only && live);
+                    if (!clean.empty()) emit_live_preview_tail(live, item_id, seg.run_epoch, seg.record_serial, clean, def_lang, live != nullptr);
                 });
             accept_p = false;
             final_asr_ms = now_epoch_ms() - t0;
@@ -1775,7 +1669,6 @@ void CoreSession::process_final_item(PendingFinalItem item) {
     auto target = live;
     if (!target) {
         target = std::make_shared<LiveUtteranceState>();
-        target->file_start = item.file_start;
         target->segment_id = seg.segment_id; target->item_id = item_id;
         target->run_epoch = seg.run_epoch; target->record_serial = seg.record_serial;
         target->capture_serial = seg.capture_serial; target->playback_serial = seg.playback_serial;
@@ -1789,16 +1682,8 @@ void CoreSession::process_final_item(PendingFinalItem item) {
     } else if (seg.end_ms > 0) target->max_report_end_ms = seg.end_ms;
 
     const double final_sec = static_cast<double>(vad_shed + seg.samples.size()) / kSampleRate;
-    std::string tail_clean = utf8::trim(final_text);
-    if (tail_only && !tail_clean.empty()) {
-        const std::string comm = !utf8::trim(target->committer.committed_text()).empty()
-            ? utf8::trim(target->committer.committed_text()) : utf8::trim(target->last_committed_sentence_text);
-        tail_clean = strip_leading_duplicate_word(comm, tail_clean);
-    }
-    const std::string for_flush = tail_only
-        ? (!tail_clean.empty() ? utf8::trim(target->committer.committed_text() + " " + tail_clean) : "") : final_text;
     SentenceCommitUpdate upd;
-    if (!utf8::trim(for_flush).empty()) upd = target->committer.flush_final(for_flush, final_sec);
+    if (!final_text.empty()) upd = target->committer.flush_final(final_text, final_sec);
 
     if (!upd.committed.empty()) {
         const bool use_whole = !had_mid && upd.committed.size() == 1 && whole_analysis.has_value();
@@ -1822,13 +1707,31 @@ void CoreSession::process_final_item(PendingFinalItem item) {
 
 void CoreSession::dispatch_committed_sentence(
     const std::shared_ptr<LiveUtteranceState>& live, const CommittedSentence& cs, const std::vector<float>& audio_slice,
-    size_t slice_start, size_t slice_size, const std::string& lang, LanguageBasis lang_basis, int64_t asr_ms, const std::string& remaining_tail,
+    size_t slice_start, size_t slice_size, const std::string& batch_lang, LanguageBasis lang_basis, int64_t asr_ms, const std::string& remaining_tail,
     bool is_final_turn_end, const std::string& cause, const std::optional<SpeakerAnalysis>& precomputed_analysis
 ) {
+    // ASR reports one language per window. A reply can switch languages
+    // inside that window. Respect a manual lock and ambiguous text.
+    std::string lang = batch_lang;
+    if (lang_basis != LanguageBasis::Manual && live->locked_lang == "auto" &&
+        (lang == "zh" || lang == "en")) {
+        const auto script = detect_text_language(cs.text, "auto");
+        if ((lang == "zh" && script == "en") || (lang == "en" && script == "zh")) {
+            lang = script;
+            lang_basis = LanguageBasis::Script;
+        }
+    }
     SpeakerAnalysis analysis;
     if (precomputed_analysis) analysis = *precomputed_analysis;
-    else if (audio_slice.size() >= 400) analysis = run_speaker_analysis(live->segment_id, audio_slice.data(), audio_slice.size());
-    else { analysis.segment_id = live->segment_id; analysis.clean_sec = static_cast<float>(std::max(0.0, cs.end_sec - cs.start_sec)); analysis.low_quality = true; }
+    else if (audio_slice.size() >= 400) {
+        // A short question's estimated end can include the next voice.
+        // Only narrow the embedding input. Keep the transcript and timing intact.
+        const bool question = cs.text.find('?') != std::string::npos || cs.text.find(u8"？") != std::string::npos;
+        const size_t n = question && !is_final_turn_end
+            ? short_question_voice_samples_16k(audio_slice.data(), audio_slice.size(), kSilenceDeltaPeakRms)
+            : audio_slice.size();
+        analysis = run_speaker_analysis(live->segment_id, audio_slice.data(), n);
+    } else { analysis.segment_id = live->segment_id; analysis.clean_sec = static_cast<float>(std::max(0.0, cs.end_sec - cs.start_sec)); analysis.low_quality = true; }
 
     std::optional<Utterance> flushed_prev_held, immediate_utt;
     bool speakers_changed = false, subs_changed = false;
@@ -1862,6 +1765,13 @@ void CoreSession::dispatch_committed_sentence(
         if (tracing && check_split && !analysis.embedding.empty())
             probe = clusterer_.classify_embedding(analysis.embedding);
         const bool allow_centroid = (cs.end_sec - cs.start_sec) <= 12.0;
+        // A short isolated reply can be too short to enroll a voice. If it
+        // clearly differs from the only known voice, leave its card unnamed.
+        const bool isolated_reply = check_split && analysis.low_quality &&
+            analysis.clean_sec >= 0.60f && clusterer_.speaker_count() == 1 &&
+            !analysis.embedding.empty() && audio_slice.size() >= kQuietTailSamples &&
+            max_window_rms_20ms(audio_slice.data(), kQuietTailSamples) < kSilenceDeltaPeakRms &&
+            clusterer_.classify_embedding(analysis.embedding).best_sim < 0.32f;
 
         if (decision.role == SpeakerRole::Other) {
             if (config_.multi_speaker_enabled) {
@@ -1871,11 +1781,17 @@ void CoreSession::dispatch_committed_sentence(
                     assigned_spk = o.speaker_id;
                     if (!assigned_spk.empty()) {
                         live->active_speaker_id = assigned_spk;
-                        if (live->active_card_has_sentences) assembler_.backfill_card_speaker(live->item_id, assigned_spk);
+                        // A later known voice cannot establish who spoke an earlier
+                        // unidentified sentence. Preserve the old card as unknown.
+                        if (live->active_card_has_sentences) {
+                            is_new_card = true;
+                            live->item_id = assembler_.allocate_record_id();
+                            live->active_card_has_sentences = false;
+                        }
                     }
                     assembler_.apply_speaker_revisions(o.revisions);
                     speakers_changed = true;
-                } else if (SpeakerSwitchAnalyzer::should_split_sentence_card(true, clusterer_, live->active_speaker_id, analysis)) {
+                } else if (isolated_reply || SpeakerSwitchAnalyzer::should_split_sentence_card(true, clusterer_, live->active_speaker_id, analysis)) {
                     is_new_card = true;
                     live->item_id = assembler_.allocate_record_id();
                     live->active_card_has_sentences = false;
@@ -2763,8 +2679,8 @@ ReplayRunResult CoreSession::run_replay_file(
     const auto origin_steady = std::chrono::steady_clock::now();
     { std::lock_guard<std::mutex> lk(state_mu_); replay_tel_.origin_wall_ms = origin_wall; }
 
-    constexpr size_t kFrame = 640, kTrail = 38400;
-    const size_t total = samples.size() + kTrail;
+    constexpr size_t kFrame = 640;
+    const size_t total = samples.size();
     std::vector<float> fbuf(kFrame, 0.0f);
     for (size_t off = 0, fi = 0; off < total; off += kFrame, ++fi) {
         const size_t n = std::min(kFrame, total - off);
@@ -2785,7 +2701,7 @@ ReplayRunResult CoreSession::run_replay_file(
         push_audio(fbuf.data(), n);
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(350));
+    finish_input();
     flush_held_now(); wait_for_inference_idle();
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
     flush_held_now(); wait_for_inference_idle();

@@ -7,8 +7,23 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lab"))
-from scoring import score
-from simulation import normalize
+from scoring import score, words
+
+
+def normalize(raw, length):
+    if not length or length % 2 or raw.get("sampleRate", 16000) != 16000:
+        raise ValueError("Expected nonempty mono PCM16LE at 16 kHz")
+    duration = raw["durationMs"]
+    if abs(duration * 32 - length) >= 32 or not raw["sentences"]:
+        raise ValueError("Reference does not match PCM duration")
+    rows = []
+    for s in raw["sentences"]:
+        a, b = s.get("startMs", s.get("start_ms")), s.get("endMs", s.get("end_ms"))
+        if (type(a) != int or type(b) != int or not 0 <= a < b <= duration
+                or not words(s["text"]) or not s["speaker"].strip()):
+            raise ValueError("Invalid sentence time, text or speaker")
+        rows.append(dict(text=s["text"], speaker=s["speaker"], startMs=a, endMs=b))
+    return dict(durationMs=duration, sentences=rows)
 
 STEMS = ("01_single_speaker_talk", "02_two_speaker_dialog")
 

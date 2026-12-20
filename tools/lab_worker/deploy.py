@@ -44,9 +44,10 @@ def snapshot(archive):
         cwd=ROOT).decode().split("\0")
     files = {ROOT / path for path in paths if path}
     extensions = {".py", ".sh", ".cpp", ".h", ".json", ".md", ".html", ".js", ".css", ".ps1"}
-    for folder in ("lab", "lab_worker", "lab_ui", "lab_gpu", "lab_device", "lab_suite"):
+    for folder in ("lab", "lab_worker", "lab_gpu", "lab_device"):
         files.update(p for p in (ROOT / "tools" / folder).rglob("*")
                      if p.suffix in extensions and not set(p.parts) & {"node_modules", ".venv", "results"})
+    files.add(ROOT / "tools/simulate_pcm.cpp")
     with tarfile.open(archive, "w") as tar:
         for path in sorted(files):
             if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(ROOT):

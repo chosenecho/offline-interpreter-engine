@@ -11,9 +11,9 @@ namespace offline_ai {
 
 VadPresetConfig VadPresetConfig::from_id(const std::string& id) {
     const std::string u = utf8::ascii_tolower(utf8::trim(id));
-    if (u == "fast") return {"FAST", 0.42f, 0.30f, 0.65f, 42.0f};
-    if (u == "long") return {"LONG", 0.38f, 0.45f, 1.60f, 42.0f};
-    return {"BALANCED", 0.40f, 0.35f, 1.15f, 42.0f};
+    if (u == "fast") return {"FAST", 0.42f, 0.30f, 0.65f};
+    if (u == "long") return {"LONG", 0.38f, 0.45f, 1.60f};
+    return {"BALANCED", 0.40f, 0.35f, 1.15f};
 }
 
 bool VadEndpoint::init_silero(const std::string& onnx_path, std::string& err) {
@@ -34,9 +34,9 @@ void VadEndpoint::set_preset(const VadPresetConfig& preset) {
 std::string VadEndpoint::backend_label() const {
     if (vad_ && vad_->is_ready()) {
         return "Silero-VAD v5 C++ (" + std::to_string(static_cast<int>(std::llround(preset_.min_silence_sec * 1000.0f))) +
-               "ms) · CAM++ 声纹切分";
+               "ms)";
     }
-    return "能量检测兜底 · CAM++ 声纹切分";
+    return "能量检测兜底";
 }
 
 bool VadEndpoint::detect_frame_speech(const float* frame, size_t n) {
@@ -84,7 +84,7 @@ void VadEndpoint::clear_ring() {
 
 int VadEndpoint::find_trailing_pause_valley(const std::vector<float>& full, size_t min_speech_samples) {
     const size_t min_keep = std::max(min_speech_samples, static_cast<size_t>(std::llround(full.size() * 0.72)));
-    const size_t tail_win = static_cast<size_t>(std::llround(2.8 * kSampleRate));
+    constexpr size_t tail_win = kTrailingSearchSamples;
     const size_t search_start = std::max(min_keep, full.size() > tail_win ? (full.size() - tail_win) : 0);
     constexpr size_t kWin = 2560, kHop = 320;
     if (search_start + kWin >= full.size()) return -1;
@@ -193,9 +193,10 @@ bool VadEndpoint::consume_committed_prefix(int64_t expected_win_ver, size_t shed
     return true;
 }
 
-std::vector<float> VadEndpoint::drain_pause_tail() {
+std::vector<float> VadEndpoint::drain_pause_tail(bool end_of_input) {
     std::vector<float> tail;
-    if (in_speech_ && ring_.size() >= static_cast<size_t>(std::llround(preset_.min_speech_sec * kSampleRate))) tail = ring_;
+    const float minimum = end_of_input ? kWatchdogMinSpeechSec : preset_.min_speech_sec;
+    if (in_speech_ && ring_.size() >= static_cast<size_t>(std::llround(minimum * kSampleRate))) tail = std::move(ring_);
     reset();
     return tail;
 }

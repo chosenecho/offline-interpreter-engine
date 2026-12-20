@@ -115,11 +115,18 @@ SpeakerClusterOutcome SpeakerClusterer::assign_other_speaker(
     }
     const float margin = second > -1.0f ? (best - second) : 1.0f;
 
-    if (low_quality || clean_duration_sec < min_create_clean_sec_ || overlap_ratio >= 0.35f) {
+    // A clean short turn can introduce a voice if it is clearly distinct.
+    // Keep ambiguous clips out of both the centroid and the history pool.
+    const bool distinct_short = !low_quality && overlap_ratio < 0.20f &&
+        ((!matchable && clean_duration_sec >= 1.20f) ||
+         (matchable == 1 && clean_duration_sec >= 0.90f && best < 0.32f));
+    if (low_quality || (clean_duration_sec < min_create_clean_sec_ && !distinct_short) || overlap_ratio >= 0.35f) {
         if (best_c && best >= short_match_threshold_) {
             last_speaker_id_ = best_c->id;
             return {best_c->id, {}, best, second};
         }
+        if (!low_quality && overlap_ratio < 0.20f && best < short_match_threshold_)
+            return {"", {}, best, second};
         return {last_speaker_id_, {}, best, second};
     }
 

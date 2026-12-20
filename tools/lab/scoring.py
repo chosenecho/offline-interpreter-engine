@@ -103,23 +103,3 @@ def score(reference, metrics):
         **{f"latencyP{p}Ms": times[math.ceil(p * len(times) / 100)-1] if times else None
            for p in (50, 95)},
     }
-
-
-GATES = ("wer", "deletions", "insertions", "substitutions", "missingSentences",
-         "incompleteSentences", "speakerErrors", "latencyP50Ms", "latencyP95Ms", "promptLeaks")
-
-
-def regressions(scores, limits, baseline=None, tolerance=None):
-    errors = []
-    tolerance = tolerance or {}
-    if (set(limits) | set(tolerance)) - set(GATES):
-        raise ValueError("Unknown gate metric")
-    for name in GATES:
-        cap = limits.get(name)
-        if baseline and baseline[name] is not None:
-            allowed = baseline[name] + tolerance.get(name, 0)
-            cap = min(cap, allowed) if cap is not None else allowed
-        value = scores[name]
-        if cap is not None and (value is None or value > cap):
-            errors.append(f"{name}={value} exceeds {cap}")
-    return errors

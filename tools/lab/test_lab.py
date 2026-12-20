@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -6,9 +5,10 @@ import tempfile
 import unittest
 
 from isolate import replay
-from run import execute, parameters, ROOT, write
-from scoring import score, regressions
-from simulation import simulate, transform
+from scoring import score
+
+ROOT = Path(__file__).resolve().parents[2]
+
 
 REF = {"durationMs": 200, "sentences": [
     dict(startMs=0, endMs=80, text="One two", speaker="A"),
@@ -27,7 +27,7 @@ def metrics(*turns):
 
 
 BASE = metrics(turn("One two", "Y", 0, 80), turn("Three four five", "X", 80, 200))
-PCM = b"\x02\x00" * 3200
+
 
 
 class LabTests(unittest.TestCase):
@@ -48,55 +48,8 @@ class LabTests(unittest.TestCase):
         self.assertEqual(s["deletions"], 3)
         self.assertEqual(s["substitutions"], 1)
         self.assertIsNone(s["latencyP95Ms"])
-        self.assertTrue(regressions(s, {}, score(REF, BASE)))
         missing = metrics(dict(BASE["turns"][0], translation=""), BASE["turns"][1])
         self.assertEqual(score(REF, missing)["completionDelaysMs"], [None, 100])
-
-    def test_reference_mapping_and_packet_loss(self):
-        p = parameters("prepare", dict(speed=2, pauseMs=50, shiftMs=20))
-        data, ref = transform(PCM, REF, p)
-        self.assertEqual(len(data), 170*32)
-        self.assertEqual(ref["sentences"][0]["endMs"], 60)
-        self.assertEqual(ref["sentences"][1]["startMs"], 110)
-        self.assertFalse(any(data[60*32:110*32]))
-        p = parameters("prepare", dict(noise=20, dropEvery=2))
-        data, _ = transform(PCM, REF, p)
-        self.assertEqual(data, transform(PCM, REF, p)[0])
-        self.assertFalse(any(data[1280:2560]))
-
-    def test_virtual_queue(self):
-        p = parameters("simulate", dict(mtMs=400, jitterMs=30, tts=True, ttsMs=100))
-        result = simulate(BASE, p)
-        self.assertGreater(result["wallElapsedMs"], 1000)
-        self.assertEqual(result["labTrace"][1]["wallMs"], 70)
-        self.assertGreater(max(e.get("waitMs", 0) for e in result["labTrace"]), 0)
-        self.assertEqual(BASE["turns"][0]["translateMs"], 80)
-
-    def test_plan(self):
-        with tempfile.TemporaryDirectory() as d:
-            base = Path(d)
-            write(base/"ref", REF)
-            write(base/"raw", BASE)
-            (base/"pcm").write_bytes(PCM)
-            write(base/"plan", dict(reference="ref", pcm="pcm", runs=[
-                dict(id="a", mode="import", metrics="raw"),
-                {"id": "b", "from": "a", "mode": "simulate", "baseline": "a",
-                 "grid": {"mtMs": [0, 500]}},
-            ]))
-            report = execute(base/"plan", base/"out")
-            self.assertFalse(report["passed"])
-            self.assertEqual(len(report["runs"]), 3)
-            self.assertTrue(report["runs"][0]["passed"])
-            self.assertEqual((base/"out/a/metrics.json").read_bytes(), (base/"raw").read_bytes())
-            self.assertIn("latencyP95Ms", str(report["runs"][2]["regressions"]))
-            with self.assertRaises(FileExistsError):
-                execute(base/"plan", base/"out")
-
-    def test_invalid_parameters(self):
-        for p in (dict(typo=True), dict(speed=0), dict(jitterMs=40),
-                  dict(mtMs=5001), dict(fast=True, jitterMs=1)):
-            with self.assertRaises(ValueError):
-                parameters("cli", p)
 
     @unittest.skipUnless(shutil.which("g++"), "g++ required for production predicate")
     def test_production_predicate(self):

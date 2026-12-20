@@ -12,8 +12,19 @@ Stream English and Mandarin through one offline session. Use the C interface for
 
 **Source available on GitHub.** No public binaries are available. The two binary bundles still require [distribution review](THIRD_PARTY_NOTICES.md#mobile-notice-delivery-and-provenance). Weights and voice data are separate. The preview API and package layout may change.
 
+### Streaming recognition
+
+- Preserve short replies after a streaming reset and align revised fallback transcripts with earlier sentences.
+- Drain queued speech at end of input even when the last fragment is too short to transcribe.
+- Check each sentence for a clear change between English and Chinese before routing it for translation in automatic mode.
+- Keep the end of long speech buffered until VAD selects a cut. This prevents delayed previews from skipping uncommitted words when the engine splits a long recording.
+- Finish each VAD segment on the original recognition stream. Speaker changes can update subtitle grouping without discarding words that have already been transcribed.
+- Exclude a following voice from short question embeddings when a pause separates the speakers.
+- Keep pending speech in the recognition window when a proposed cut falls in a brief dip within a word. This reduces the risk of losing the start of the next sentence.
+
 ### Known issues
 
+- **Overlapping speech** · Simultaneous speech and rapid speaker changes are not separated reliably. A short interruption can disappear in ASR, or two speakers can be merged into one sentence before speaker attribution. See the [fault record](docs/known-issues.md) for reproduced cases and the remaining limits.
 - **HarmonyOS** · A phone passed four native suites and three single-speaker subtitle runs. Two of three dialogue runs passed the 5.4 s P90 subtitle limit. One measured 5.619 s. A later segmentation fix awaits a device retest. The phone's ASR decoder differs from the pinned file.
 - **Audio** · Automatic Chinese playback was clear in a Bluetooth headset. A report of foreign-sounding Chinese during manual replay remains unresolved. Speaker fallback on disconnect has yet to be ruled out. Use subtitles only when private playback is essential.
 - **Android** · An x86_64 emulator passed the native suites. Full inference there did not complete. ARM64 phone validation is pending.
@@ -25,6 +36,7 @@ Stream English and Mandarin through one offline session. Use the C interface for
 
 | 已知问题 | 试用建议 |
 | --- | --- |
+| 重叠讲话和快速接话仍不能可靠分开；插话可能被识别模型省略，或被并入同一句 | 不要依赖当前版本完整保留多人同时讲话；已复现样例和解码边界见[故障记录](docs/known-issues.md) |
 | 鸿蒙手机单人字幕 3/3 通过，双人 2/3 通过，一轮 P90 为 5619 毫秒，超过 5400 毫秒目标。手机解码器与清单有差异 | 记录模型哈希和应用版本。断句修正仍需真机复测 |
 | 蓝牙自动播报已实听。手动重播中文听似外语的反馈尚未定位，断连后是否外放仍待确认 | 需要确保隐私时请使用仅字幕模式 |
 | Android 模拟器通过四组原生测试，完整推理未跑完，缺 ARM64 真机结果 | 优先验证模型加载、音频路由和长时间运行 |
@@ -42,10 +54,15 @@ These are proposed priorities. Dates and API stability are open.
 
 ### Unreleased source changes / 未发布源码变更
 
+- 保留滚动重置后的独立短回答，兜底识别按词对齐已提交内容，减少截掉回答首词或重复问句的情况。
+- 文件收尾时保留队列中的完整语音。自动语言模式下逐句核对中英文，避免英文回答沿用中文问句的语言标签而漏翻。
+- 流式转录按语音端点收尾，换人判断不再截取音频重新识别。短问句遇到明确停顿时，提问者的声纹取样排除停顿后的回答。
+- 新增 `python tools/simulate.py`，使用公开 C 接口进行无声推理与评分。移除旧实验计划、虚拟队列、批量套件和 HTML 工作台，保留设备校准、单独换人探针和远程主机工具。
+- 将当前仿真用法独立为[仿真说明](docs/simulation.md)，新增[故障记录](docs/known-issues.md)，删除引用旧工作台和回归套件的实验手册。
 - `ab4ca45` · Android 自适应 ARM64 AAR 根据设备指令能力选择 KleidiAI，保留通用回退。
 - `befffe1` · 修正已知说话人的短句归属，引入合成回放实验室与跨端回归工具。
 - `4e4a91e` 至 `b4cae29` · 更新接入、设备验收和预览包说明。SDK 版本未变。
-- 将会话约定并入[架构与接入设计](DESIGN.md)，合并[实验操作手册](docs/interpreter-lab.md)。
+- 将会话约定并入[架构与接入设计](DESIGN.md)；旧实验操作手册已由[仿真说明](docs/simulation.md)和[故障记录](docs/known-issues.md)取代。
 
 <details>
 <summary>Development history / 内部构建记录</summary>

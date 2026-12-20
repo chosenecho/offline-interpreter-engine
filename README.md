@@ -2,13 +2,13 @@
 
 # offline-interpreter-engine
 
-[中文](README.zh-CN.md) · [Architecture](DESIGN.md) · [Release notes and roadmap](CHANGELOG.md) · [C API](include/offline_interpreter.h) · [Integration guide](docs/mobile.md) · [Validation](docs/validation.md) · [Replay lab](docs/interpreter-lab.md)
+[中文](README.zh-CN.md) · [Architecture](DESIGN.md) · [Release notes and roadmap](CHANGELOG.md) · [C API](include/offline_interpreter.h) · [Integration guide](docs/mobile.md) · [Simulation](docs/simulation.md) · [Known issues](docs/known-issues.md) · [Validation](docs/validation.md)
 
 Stream English or Mandarin speech into bilingual subtitles and optional translated audio on HarmonyOS and Android. Recognition, speaker attribution, translation and synthesis run on the device once you supply the model files.
 
 For a complete HarmonyOS consumer, see [Offline Interpreter](https://github.com/chosenecho/offline-interpreter). The app builds its HAR from a pinned engine commit and also supports local SDK development.
 
-**v0.1.0-alpha · source preview.** The SDKs and samples build on both platforms. One HarmonyOS phone has partial coverage. Android hardware, sustained mobile playback and headset disconnection still need testing. See [known issues](CHANGELOG.md#known-issues) before trying live audio.
+**v0.1.0-alpha · source preview.** The SDKs and samples build on both platforms. One HarmonyOS phone has partial coverage. Android hardware, sustained mobile playback and headset disconnection still need testing. Overlapping speech is also not separated reliably. See [known issues](docs/known-issues.md) before trying live audio.
 
 ## Choose a starting point
 
@@ -83,7 +83,7 @@ For a [paired speaker filter test](docs/mobile.md#声纹过滤对照测试), enr
 
 Use [continuous replay](docs/mobile.md#连续回放) to exercise one session for 30 minutes. The report records progress and memory samples without saving speech or text. The optional [HarmonyOS validation app](docs/mobile.md#鸿蒙应用内静音回放) runs these checks on devices that disallow CLI execution from temporary storage.
 
-The CLI accepts PCM or WAV and paces input by default. Use `--fast` for functional checks only. `--expect-silence` requires zero turns. Without `--output`, metrics go to stdout. Reports contain speech content. The CLI does not play audio. For an actual PCM callback see [examples/pcm.cpp](examples/pcm.cpp).
+The CLI accepts PCM or WAV and paces input in real time. `--expect-silence` requires zero turns. Without `--output`, metrics go to stdout. Reports contain speech content. The CLI does not play audio. For an actual PCM callback see [examples/pcm.cpp](examples/pcm.cpp).
 
 ## Mobile integration
 

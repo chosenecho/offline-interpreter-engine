@@ -2,13 +2,15 @@
 
 # offline-interpreter-engine
 
-[English](README.md) · [版本说明与路线图](CHANGELOG.md#中文概览) · [架构与接入设计](DESIGN.md) · [移动端构建](docs/mobile.md) · [测试与验收](docs/validation.md) · [同传实验室](docs/interpreter-lab.md)
+[English](README.md) · [版本说明与路线图](CHANGELOG.md#中文概览) · [架构与接入设计](DESIGN.md) · [移动端构建](docs/mobile.md) · [无声仿真](docs/simulation.md) · [故障记录](docs/known-issues.md) · [测试与验收](docs/validation.md)
+
+开发回归在仓库根目录运行 `python tools/simulate.py --all`，环境和结果格式见[仿真说明](docs/simulation.md)。
 
 在 HarmonyOS 和 Android 上进行中英双向听译。应用可实时显示双语字幕，也可播放译音。模型准备好后，识别、说话人区分、翻译和合成都在设备上运行。
 
 [离线同传 App](https://github.com/chosenecho/offline-interpreter) 是完整的鸿蒙接入示例。应用按锁定的引擎提交构建 HAR，也支持指定本地引擎目录联调。
 
-**v0.1.0-alpha · 源码预览。** 两端 SDK 与示例已构建。鸿蒙有一台手机完成部分验证，Android 真机、双端持续播放及耳机断连仍待验证。试用前请阅读[已知问题](CHANGELOG.md#中文概览)。
+**v0.1.0-alpha · 源码预览。** 两端 SDK 与示例已构建。鸿蒙有一台手机完成部分验证，Android 真机、双端持续播放及耳机断连仍待验证。重叠讲话也还不能可靠分开。试用前请阅读[故障记录](docs/known-issues.md)。
 
 ## 选择接入方式
 
@@ -55,7 +57,7 @@ Kotlin 和 ArkTS SDK 共用 C++17 核心。引擎检测语音边界，使用 Qwe
 
 ## 回放结果
 
-`--input` 接收 PCM 或 WAV，`--target` 可选 zh 或 en，默认 zh。`--tts` 执行合成，不打开扬声器。`--fast` 跳过实时等待，仅用于功能检查。`--expect-silence` 要求无有效回合。省略 `--output` 时 JSON 写入标准输出，指定文件时拒绝覆盖。
+`--input` 接收 PCM 或 WAV，`--target` 可选 zh 或 en，默认 zh。`--tts` 执行合成，不打开扬声器。音频按实时节奏输入。`--expect-silence` 要求无有效回合。省略 `--output` 时 JSON 写入标准输出，指定文件时拒绝覆盖。
 
 | 退出码 | 含义 |
 | --- | --- |

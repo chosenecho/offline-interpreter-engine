@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <unordered_set>
 #include <utility>
 
@@ -12,7 +13,7 @@ namespace {
 
 const std::unordered_set<std::string>& abbreviations() {
     static const std::unordered_set<std::string> k = {
-        "mr","mrs","ms","mister","dr","prof","sr","jr","st","vs","etc","inc","ltd","co","corp","no","fig",
+        "mr","mrs","ms","mister","dr","prof","sr","jr","st","vs","etc","inc","ltd","co","corp","fig",
         "vol","approx","dept","est","gov","gen","sen","rep","jan","feb","mar","apr","jun","jul","aug",
         "sep","sept","oct","nov","dec","u.s","u.s.a","u.k","e.g","i.e","ph.d","a.m","p.m","m.d","b.c","a.d"
     };
@@ -86,6 +87,15 @@ std::pair<int, int> count_sentence_units(const std::string& text) {
     return {lat, cjk};
 }
 
+// Keep a question and its reply separable until speaker assignment, even
+// when a short turn would normally be folded into the adjacent sentence.
+bool is_dialogue_turn(const std::string& text) {
+    if (text.find('?') != std::string::npos || text.find(u8"？") != std::string::npos) return true;
+    const auto lower = utf8::ascii_tolower(text);
+    const auto first = lower.substr(0, lower.find_first_of(" ,.!"));
+    return first == "yes" || first == "no";
+}
+
 bool meets_min_sentence_length(const std::string& text) {
     const auto [lat, cjk] = count_sentence_units(text);
     return lat >= 4 || cjk >= 6 || (lat * 2 + cjk) >= 8;
@@ -100,6 +110,11 @@ bool is_non_boundary_dot(const std::string& slice, size_t dot_pos, const std::st
     while (st > 0 && (utf8::is_ascii_alpha(static_cast<unsigned char>(slice[st - 1])) || slice[st - 1] == '.')) --st;
     const std::string tok = utf8::ascii_tolower(slice.substr(st, dot_pos - st));
     if (tok.empty()) return false;
+    // "No." is a reply unless it introduces a number (e.g. "No. 12").
+    if (tok == "no") {
+        const auto pos = full.find_first_not_of(" \t\r\n", abs_dot + 1);
+        return pos != std::string::npos && utf8::is_ascii_digit(utf8::peek_cp(full, pos));
+    }
     if (abbreviations().count(tok)) return true;
     if (tok.size() == 1 && tok[0] >= 'a' && tok[0] <= 'z' && next == ' ' && abs_dot + 2 < full.size()) {
         const char before = st > 0 ? slice[st - 1] : '\0', after = full[abs_dot + 2];
@@ -192,7 +207,7 @@ std::vector<size_t> find_sentence_end_offsets(
         }
         if (mid_strict && skip_ws(slice, end) >= slice.size()) { i = end; continue; }
         const std::string cand = utf8::trim(slice.substr(seg_start, end - seg_start));
-        if (!cand.empty() && (!min_len || meets_min_sentence_length(cand)) &&
+        if (!cand.empty() && (!min_len || meets_min_sentence_length(cand) || is_dialogue_turn(cand)) &&
             (!mid_strict || !ends_with_dangling_word(cand, true))) {
             ends.push_back(end);
             seg_start = skip_ws(slice, end);
@@ -288,11 +303,25 @@ std::string extract_tail_after_committed(const std::string& committed, const std
     if (utf8::starts_with(final_text, committed)) return utf8::trim(final_text.substr(committed.size()));
     const std::string tc = utf8::trim(committed), tf = utf8::trim(final_text);
     if (utf8::starts_with(tf, tc)) return utf8::trim(tf.substr(tc.size()));
-    const size_t n_tok = normalize_token_list(tc).size();
-    if (n_tok == 0) return tf;
-    const auto spans = tokenize_with_spans(tf, n_tok);
-    if (spans.size() < n_tok) return "";
-    size_t cut = spans[n_tok - 1].end;
+    // A fallback decode can insert or omit words in the committed prefix.
+    // Align it to the closest prefix of the final text, preferring the earlier
+    // boundary on ties so a new reply is never consumed just to match a count.
+    const auto words = normalize_token_list(tc);
+    if (words.empty()) return tf;
+    const auto spans = tokenize_with_spans(tf, 2 * words.size());
+    std::vector<size_t> cost(spans.size() + 1);
+    std::iota(cost.begin(), cost.end(), size_t{0});
+    for (const auto& word : words) {
+        size_t diagonal = cost[0]++;
+        for (size_t j = 1; j < cost.size(); ++j) {
+            const size_t prev = cost[j];
+            cost[j] = std::min({prev + 1, cost[j - 1] + 1, diagonal + (word != spans[j - 1].norm)});
+            diagonal = prev;
+        }
+    }
+    const size_t matched = std::min_element(cost.begin(), cost.end()) - cost.begin();
+    if (!matched) return tf;
+    size_t cut = spans[matched - 1].end;
     while (cut < tf.size()) {
         size_t eb = 0; const uint32_t c = utf8::peek_cp(tf, cut, &eb);
         if (utf8::is_terminal_punct_cp(c) || utf8::is_closing_wrapper_cp(c)) cut += eb; else break;
@@ -353,6 +382,13 @@ SoftResetHint SentenceCommitter::get_soft_reset_hint() const {
 }
 
 void SentenceCommitter::rebase_after_soft_reset(double new_base_sec, const std::string& last_committed_sentence) {
+    seed_boundary_echo(last_committed_sentence);
+    // A phrase already visible after the committed text predates the reset.
+    // Keep its opening words even if the model revises the rest of the phrase.
+    if (!committed_text_.empty() && utf8::starts_with(prev_live_text_, committed_text_)) {
+        for (auto& token : tokenize_with_spans(prev_live_text_.substr(committed_text_.size()), 2))
+            soft_reset_preview_words_.push_back(std::move(token.norm));
+    }
     base_time_sec_ = std::max(base_time_sec_, new_base_sec);
     last_committed_end_sec_ = std::max(last_committed_end_sec_, base_time_sec_);
     last_committed_boundary_est_sec_ = std::max(last_committed_boundary_est_sec_, base_time_sec_);
@@ -362,12 +398,12 @@ void SentenceCommitter::rebase_after_soft_reset(double new_base_sec, const std::
     prev_live_audio_sec_ = base_time_sec_;
     first_seen_punct_map_.clear();
     ++soft_reset_count_;
-    seed_boundary_echo(last_committed_sentence);
 }
 
 void SentenceCommitter::seed_boundary_echo(const std::string& last_committed_sentence) {
     const auto toks = normalize_token_list(last_committed_sentence);
     soft_reset_tail_words_.clear();
+    soft_reset_preview_words_.clear();
     if (!toks.empty()) {
         const size_t st = toks.size() > 20 ? (toks.size() - 20) : 0;
         soft_reset_tail_words_.assign(toks.begin() + static_cast<ptrdiff_t>(st), toks.end());
@@ -376,6 +412,10 @@ void SentenceCommitter::seed_boundary_echo(const std::string& last_committed_sen
 
 SentenceCommitter::EchoStripResult SentenceCommitter::strip_soft_reset_boundary_echo(const std::string& text) const {
     if (soft_reset_tail_words_.empty() || text.empty()) return {"", text};
+    const auto lead = tokenize_with_spans(text, 10);
+    if (soft_reset_preview_words_.size() == 2 && lead.size() >= 2 &&
+        lead[0].norm == soft_reset_preview_words_[0] && lead[1].norm == soft_reset_preview_words_[1])
+        return {"", text};
     auto skip_pw = [&](size_t off) {
         while (off < text.size()) {
             size_t eb = 0; const uint32_t c = utf8::peek_cp(text, off, &eb);
@@ -410,23 +450,27 @@ SentenceCommitter::EchoStripResult SentenceCommitter::strip_soft_reset_boundary_
         bool ok = true;
         const size_t off = soft_reset_tail_words_.size() - n;
         for (size_t k = 0; k < n; ++k) if (sp[k].norm != soft_reset_tail_words_[off + k]) { ok = false; break; }
-        const bool single_ok = (n == 1) && (sp[0].is_cjk || (sp[0].norm.size() >= 4 && !is_generic_stopword(sp[0].norm)));
-        if (ok && (!it->weak || n >= 2 || single_ok)) {
-            size_t after = skip_pw(it->pos + it->bytes);
-            const auto ns = tokenize_with_spans(text.substr(after), 1);
-            if (!ns.empty() && ns[0].start == 0 && ns[0].norm == soft_reset_tail_words_.back()) {
-                const size_t re = after + ns[0].end;
-                if (re < text.size()) {
-                    size_t rnb = 0; const uint32_t rc = utf8::peek_cp(text, re, &rnb);
-                    if (rc == ',' || rc == 0xFF0C || utf8::is_terminal_punct_cp(rc)) after = skip_pw(re + rnb);
-                }
-            }
+        if (!ok) continue;
+        const size_t after = skip_pw(it->pos + it->bytes);
+        if (n >= 2) return {text.substr(0, after), text.substr(after)};
+        // A single word ending in a full stop may be the entire next turn.
+        // A comma fragment can echo the previous word before the preview resumes.
+        if (!it->weak) return {"", text};
+        if (sp[0].norm.size() < 4 || is_generic_stopword(sp[0].norm)) continue;
+        const auto next = tokenize_with_spans(text.substr(after), 1);
+        if (it->colon || (!next.empty() && !soft_reset_preview_words_.empty() &&
+                          next[0].norm == soft_reset_preview_words_.front()))
             return {text.substr(0, after), text.substr(after)};
+        if (!next.empty() && next[0].start == 0 && next[0].norm == sp[0].norm) {
+            const size_t end = after + next[0].end;
+            if (end < text.size() && text[end] == ',') {
+                const size_t rest = skip_pw(end + 1);
+                return {text.substr(0, rest), text.substr(rest)};
+            }
         }
     }
 
     // Rule B: Unpunctuated suffix-to-prefix echo (2-8 tokens)
-    const auto lead = tokenize_with_spans(text, 10);
     for (size_t k = std::min<size_t>(8, std::min(lead.size(), soft_reset_tail_words_.size())); k >= 2; --k) {
         bool ok = true;
         const size_t off = soft_reset_tail_words_.size() - k;
@@ -440,7 +484,7 @@ SentenceCommitter::EchoStripResult SentenceCommitter::strip_soft_reset_boundary_
     }
 
     // Rule C: Acoustic-mangled 2-3 lead words ending with distinctive tail token + punct
-    if (!cands.empty() && !cands[0].colon && cands[0].chars <= 28) {
+    if (!cands.empty() && cands[0].weak && !cands[0].colon && cands[0].chars <= 28) {
         const auto sp = tokenize_with_spans(text.substr(0, cands[0].pos), 4);
         const size_t after = skip_pw(cands[0].pos + cands[0].bytes);
         if (sp.size() >= 2 && sp.size() <= 3 && after < text.size()) {
@@ -616,7 +660,7 @@ SentenceCommitUpdate SentenceCommitter::flush_final(const std::string& raw_final
         cur = eo;
     }
     if (const std::string left = utf8::trim(tail.substr(cur)); !left.empty()) {
-        if (!parts.empty() && !meets_min_sentence_length(left)) parts.back() = utf8::trim(parts.back() + " " + left);
+        if (!parts.empty() && !meets_min_sentence_length(left) && !is_dialogue_turn(parts.back())) parts.back() = utf8::trim(parts.back() + " " + left);
         else parts.push_back(left);
     }
     if (parts.empty()) parts.push_back(tail);
@@ -628,7 +672,8 @@ SentenceCommitUpdate SentenceCommitter::flush_final(const std::string& raw_final
         };
         std::vector<std::string> merged;
         for (auto& p : parts) {
-            if (!merged.empty() && (is_short(merged.back()) || is_short(p)) && fits(merged.back(), p))
+            if (!merged.empty() && !is_dialogue_turn(merged.back()) && !is_dialogue_turn(p) &&
+                (is_short(merged.back()) || is_short(p)) && fits(merged.back(), p))
                 merged.back() = utf8::trim(merged.back() + " " + p);
             else merged.push_back(std::move(p));
         }

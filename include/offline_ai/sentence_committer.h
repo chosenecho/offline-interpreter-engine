@@ -60,6 +60,7 @@ private:
     bool prev_quiet_tail_ = false;
     std::string committed_text_, stripped_echo_prefix_, prev_live_text_;
     std::vector<std::string> soft_reset_tail_words_;
+    std::vector<std::string> soft_reset_preview_words_;
     std::unordered_map<size_t, PunctObservation> first_seen_punct_map_;
 };
 

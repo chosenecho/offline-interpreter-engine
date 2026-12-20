@@ -65,6 +65,33 @@ inline float max_window_rms_20ms(const float* samples, size_t count) {
     return mx;
 }
 
+// A word can contain a quiet 40 ms valley. Before discarding audio that
+// precedes an uncommitted tail, require 60 ms of quiet on both sides.
+// Moving the cut later must not step over the beginning of the next turn.
+inline bool quiet_reset_boundary_16k(const float* pcm, size_t count, size_t estimate, size_t cut, float peak_limit) {
+    constexpr size_t side = 3 * 320;
+    if (!pcm || cut < side || cut > count || count - cut < side) return false;
+    const size_t start = std::min(estimate, cut - side);
+    return max_window_rms_20ms(pcm + start, cut + side - start) < peak_limit;
+}
+
+// Limit a short question's voice sample to the speech before a 200 ms
+// pause. Ignore leading silence and short dips inside a word.
+inline size_t short_question_voice_samples_16k(const float* pcm, size_t count, float peak_limit) {
+    if (!pcm || count > 2 * 16000) return count;
+    size_t voiced = 0, quiet = 0;
+    for (size_t i = 0; i + 320 <= count; i += 320) {
+        if (max_window_rms_20ms(pcm + i, 320) < peak_limit) {
+            quiet += 320;
+        } else {
+            if (voiced >= 4800 && quiet >= 3200) return i - quiet;
+            voiced += 320;
+            quiet = 0;
+        }
+    }
+    return count;
+}
+
 // A quiet probe can wait for translation while another capture frame arrives.
 // Keep the measured pause as punctuation evidence for at most 40 ms at 16 kHz.
 // This is not a VAD decision: all samples still go into recognition.

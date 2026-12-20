@@ -138,11 +138,12 @@ oi_result oi_push(oi_session* s, const float* pcm, size_t samples) {
 oi_result oi_finish(oi_session* s) {
     return call(s, [&] {
         if (!s->core.is_running() || s->core.is_paused()) return OI_INVALID_STATE;
-        // Mirror the 2.4 s VAD tail used in file replay, including a partial last frame.
-        std::fill(s->frame.begin() + s->pending, s->frame.end(), 0.0f);
-        if (s->pending) s->core.push_audio(s->frame.data(), s->frame.size());
-        s->frame.fill(0.0f);
-        for (int i = 0; i < 60; ++i) s->core.push_audio(s->frame.data(), s->frame.size());
+        if (s->pending) {
+            std::fill(s->frame.begin() + s->pending, s->frame.end(), 0.0f);
+            s->core.push_audio(s->frame.data(), s->frame.size());
+            s->pending = 0;
+        }
+        s->core.finish_input();
         s->core.wait_for_all_tasks_idle();
         s->core.flush_held_now();
         s->core.wait_for_all_tasks_idle();

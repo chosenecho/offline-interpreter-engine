@@ -190,6 +190,7 @@ public:
     void wait_for_all_tasks_idle();
 
     void push_audio(const float* pcm, size_t n_samples);
+    void finish_input();
     void flush_held_now();
 
     bool replay_text(const std::string& text, const std::string& target_lang_code, int64_t record_id = -1);
@@ -243,6 +244,7 @@ private:
         int64_t native_stream_id = 0, vad_window_ver = 0, last_step_end_wall_ms = 0, started_at_ms = 0;
         int64_t min_report_start_ms = 0, max_report_end_ms = 0;
         std::string active_speaker_id, locked_lang = "auto", hotwords_csv, last_committed_sentence_text, last_live_tail;
+        bool stream_failed = false;
         bool active_card_has_sentences = false, ended = false, had_valley_split = false, vad_speech_since_step = true;
         size_t vad_shed_samples = 0, pending_carry_samples = 0, stream_base_sample = 0;
         size_t pushed_samples = 0, audio_pcm_base_sample = 0, overlap_prefix_samples = 0;
@@ -252,13 +254,16 @@ private:
         std::vector<float> pending_pcm, audio_pcm;
         SentenceCommitter committer{0};
         double last_commit_audio_sec = 0.0;
+
+        bool preview_reaches_rewind_region() const {
+            return stream_base_sample + pushed_samples + pending_pcm.size() >
+                   vad_shed_samples + VadEndpoint::kMaxPreviewSamples;
+        }
     };
 
     struct PendingFinalItem {
         std::optional<SpeechSegment> segment;
         std::shared_ptr<LiveUtteranceState> live;
-        bool split_done = false;
-        int64_t file_start = 0;
     };
 
     struct TtsStreamState {
@@ -372,8 +377,6 @@ private:
 
     void maybe_kick_live_partial();
     void kick_segments();
-    void kick_mid_stream_probe(int seg_id, int64_t epoch, int64_t rec_serial, int64_t capture, int64_t playback_ser,
-                               int64_t win_ver, int64_t win_head, std::vector<float> probe_audio);
 
     void run_single_live_partial(std::shared_ptr<LiveUtteranceState> live);
     void maybe_soft_reset_stream(const std::shared_ptr<LiveUtteranceState>& live);
@@ -444,7 +447,7 @@ private:
 
     SessionConfig config_;
     int hotword_revision_ = 0, segment_counter_ = 1, active_streaming_seg_id_ = 0;
-    int probe_in_flight_ = 0, mt_in_flight_ = 0, active_scheduler_tasks_ = 0, manual_tts_in_flight_ = 0;
+    int mt_in_flight_ = 0, active_scheduler_tasks_ = 0, manual_tts_in_flight_ = 0;
     std::string last_recognition_notice_;
     std::vector<std::vector<float>> self_anchors_;
     CoreEngineStatus engine_status_;
@@ -452,7 +455,7 @@ private:
     bool running_ = false, paused_ = false, replay_mode_ = false, releasing_ = false, core_init_in_flight_ = false;
     bool live_partial_in_flight_ = false, processing_in_flight_ = false, tts_draining_ = false, last_other_unclosed_ = false;
     int64_t run_epoch_ = 0, record_serial_ = 0, capture_serial_ = 0, playback_serial_ = 0, manual_playback_ticket_ = 0;
-    int64_t probe_owner_ = 0, next_probe_id_ = 0, last_level_emit_ms_ = 0, last_preview_upsert_ms_ = 0;
+    int64_t last_level_emit_ms_ = 0, last_preview_upsert_ms_ = 0;
     int64_t last_preview_upsert_card_id_ = -1, active_tts_item_id_ = -1, last_other_card_id_ = 0, last_other_end_ms_ = 0;
     float smoothed_level_ = 0.0f, last_emitted_level_ = -1.0f;
     std::string last_other_speaker_id_;

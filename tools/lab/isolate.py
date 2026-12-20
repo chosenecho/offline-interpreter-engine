@@ -3,7 +3,8 @@ import argparse
 from pathlib import Path
 import subprocess
 
-from run import digest, read, write
+import json
+from hashlib import sha256
 
 
 def replay(metrics, binary, thresholds):
@@ -50,9 +51,8 @@ if __name__ == "__main__":
     parser.add_argument("--threshold", type=int, nargs="+", default=[14400])
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    rows = replay(read(args.metrics), args.binary, args.threshold)
-    with args.out.open("x", encoding="utf8"):
-        pass
-    write(args.out, dict(metricsSha256=digest(args.metrics.read_bytes()),
-                         binarySha256=digest(args.binary.read_bytes()), rows=rows))
+    rows = replay(json.loads(args.metrics.read_text(encoding="utf8")), args.binary, args.threshold)
+    with args.out.open("x", encoding="utf8") as stream:
+        json.dump(dict(metricsSha256=sha256(args.metrics.read_bytes()).hexdigest(),
+                       binarySha256=sha256(args.binary.read_bytes()).hexdigest(), rows=rows), stream)
     raise SystemExit(0 if any("skip" not in row for row in rows) else 1)

@@ -14,7 +14,6 @@ namespace {
 
 constexpr int kMaxNewTokens = 192;
 constexpr int kStreamStepMaxTokens = 64;
-constexpr size_t kMaxStreamPcmSamples = 480000;  // 30.0 s @ 16 kHz
 constexpr float kAsrSilenceDeltaPeakRms = 0.0028f;
 
 int64_t ms_since(std::chrono::steady_clock::time_point t0) {
@@ -529,6 +528,10 @@ Qwen3StreamStepStats Qwen3AsrEngine::stream_step(
     if (!stream_.active || stream_.stream_id != stream_id) { st.error = "Stale or inactive Qwen3-ASR stream"; return st; }
 
     const auto t_step0 = std::chrono::steady_clock::now();
+    if (new_count > kMaxStreamPcmSamples - stream_.pcm.size()) {
+        st.error = "ASR stream exceeds 30 seconds";
+        return st;
+    }
     // Silence-tail short-circuit when VAD hangover adds only silence after 2 identical steps
     if (is_final && stream_.step_count >= 2 && !stream_.last_full.empty() &&
         stream_.last_full == stream_.prev_step_full &&
@@ -543,9 +546,8 @@ Qwen3StreamStepStats Qwen3AsrEngine::stream_step(
         return st;
     }
 
-    if (new_samples && new_count > 0 && stream_.pcm.size() < kMaxStreamPcmSamples) {
-        const size_t take = std::min(new_count, kMaxStreamPcmSamples - stream_.pcm.size());
-        std::vector<float> delta(new_samples, new_samples + take);
+    if (new_samples && new_count > 0) {
+        std::vector<float> delta(new_samples, new_samples + new_count);
         stream_.hpf.process_inplace(delta.data(), delta.size());
         if (!stream_.agc_locked) {
             double active_e = 0.0, total_e = 0.0;
